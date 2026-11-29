@@ -1,9 +1,14 @@
 {
   "name": "header-for-mcfunction",
-  "displayName": "Header for Minecraft Function",
+  "displayName": "HMF - Datapack Type Checker",
   "description": "Storage type checking and editor support for Minecraft Java Datapacks",
   "version": "0.33.0",
   "publisher": "yuki94null",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/yuki94null/Header-for-McFunction.git"
+  },
   "icon": "assets/icon.png",
   "engines": {
     "vscode": "^1.90.0"
@@ -58,7 +63,7 @@
   "scripts": {
     "check": "node packages/cli/index.js",
     "test": "node --test tests/core.test.js tests/server.test.js",
-    "package": "vsce package --allow-missing-repository"
+    "package": "vsce package"
   },
   "dependencies": {
     "minimatch": "^11.0.9",
