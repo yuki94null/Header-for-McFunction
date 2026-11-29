@@ -1,9 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const path = require('node:path');
 const { buildIndex, parseHeader, typeReferences, availableTypeName } = require('../packages/core');
 const { complete, inspectLine, readSnbt, resourceFilesAt } = require('../packages/minecraft');
 const { inferStorage } = require('../packages/cli/infer');
-const { resourceCatalog, indexResource } = require('../packages/project');
+const { resourceCatalog, indexResource, inspectDocument } = require('../packages/project');
 
 const player = {
     uri: 'file:///player.hmf',
@@ -594,6 +595,80 @@ test('checks and completes a function call under supported execute clauses', () 
     assert.deepEqual(codes(inspectLine(prefix + 'game:run with storage game:bad', index)), ['HMF4002']);
     assert.deepEqual(complete(prefix + 'game:r', prefix.length + 'game:r'.length, index).map(item => item.label), ['game:run']);
     assert.deepEqual(codes(inspectLine('execute positioned ~ ~ ~ run function game:run {}', index)), []);
+});
+
+test('checks the same required arguments for direct, execute and return function calls', () => {
+    const index = buildIndex([{ uri: 'calls', text: `namespace game;
+        function game:draw { int x; int y; }
+        storage game:args { int x; int y; }` }]);
+    const args = ' {x:1}';
+    const direct = inspectLine('function game:draw' + args, index).diagnostics;
+    assert.deepEqual(direct.map(item => item.code), ['HMF4001']);
+    for (const prefix of ['execute as @s run ', 'return run ', 'execute as @s run return run ']) {
+        const command = prefix + 'function game:draw';
+        assert.deepEqual(inspectLine(command + args, index).diagnostics, direct.map(item => ({
+            ...item, start: item.start + prefix.length, end: item.end + prefix.length
+        })));
+        assert.deepEqual(codes(inspectLine(command + ' {x:1,y:2}', index)), []);
+        assert.deepEqual(codes(inspectLine(command + ' {x:1,y:"bad"}', index)), ['HMF4002']);
+        assert.deepEqual(codes(inspectLine(command + ' with storage game:args', index)), []);
+        const partial = prefix + 'function game:dr';
+        assert.deepEqual(complete(partial, partial.length, index).map(item => item.label), ['game:draw']);
+    }
+});
+
+test('checks explicit compute and execute store output types at the destination', () => {
+    const index = buildIndex([{ uri: 'numeric', text: `namespace game;
+        storage game:state { int count; double exact; float[] samples; }
+        function game:draw { int x; }` }]);
+    for (const [line, badType] of [
+        ['data modify storage game:state count set compute default float 1.5', 'float'],
+        ['data modify storage game:state count set compute entity @e[limit=1, type=minecraft:marker] float 1', 'float'],
+        ['data modify storage game:state samples append compute block ~ ~ ~ integer 1', 'integer'],
+        ['execute store result storage game:state count double 1 run data get storage game:state count', 'double']
+    ]) {
+        const result = inspectLine(line, index);
+        assert.deepEqual(codes(result), ['HMF3001']);
+        const [{ start, end }] = result.diagnostics;
+        assert.equal(line.slice(start, end), badType);
+        assert.deepEqual(codes(inspectLine(line, index, { mode: 'off' })), []);
+    }
+    for (const line of [
+        'data modify storage game:state count set compute default integer 1',
+        'data modify storage game:state samples append compute default float {type:minecraft:constant,value:1.5}',
+        'execute store success storage game:state exact double 1 run function game:draw {x:1}'
+    ]) assert.deepEqual(codes(inspectLine(line, index)), []);
+    assert.deepEqual(codes(inspectLine(
+        'execute store result storage game:state exact double 1 run function game:draw {}', index)), ['HMF4001']);
+});
+
+test('uses consecutive Storage writes and positive existence guards for required arguments', () => {
+    const root = path.resolve('fixtures');
+    const filename = path.join(root, 'data/game/function/main.mcfunction');
+    const index = buildIndex([{ uri: 'presence', text: `namespace game;
+        struct Args { int? x; int? y; }
+        storage game:draw { Args args; }
+        function game:draw { int x; int y; }
+        function game:typed { string x; int y; }` }]);
+    const check = (...lines) => inspectDocument({ root, index, settings: {} }, filename, lines.join('\n'))
+        .map(item => [item.line, item.code, item.message]);
+    const base = 'data modify storage game:draw args';
+    const call = 'function game:draw with storage game:draw args';
+    const missing = (line, name) => [line, 'HMF4001', `Required field may be absent: ${name}.`];
+    assert.deepEqual(check(call), [missing(0, 'x'), missing(0, 'y')]);
+    assert.deepEqual(check(base + '.x set value 1', '# a comment', base + '.y set value 2', call), []);
+    assert.deepEqual(check(base + ' set value {x:1,y:2}', call), []);
+    assert.deepEqual(check(base + '.x set value 1', base + ' set value {y:2}', call), [missing(2, 'x')]);
+    assert.deepEqual(check(base + ' set value {x:1,y:2}', 'data remove storage game:draw args.x', call),
+        [missing(2, 'x'), missing(2, 'y')]);
+    assert.deepEqual(check('execute if data storage game:draw args.x run ' + call), [missing(0, 'y')]);
+    assert.deepEqual(check('execute unless data storage game:draw args.x run ' + call), [missing(0, 'x'), missing(0, 'y')]);
+    assert.deepEqual(check('execute if data storage game:draw args.x if data storage game:draw args.y run return run ' + call), []);
+    assert.deepEqual(check(base + '.x set value 1', 'execute if data storage game:draw args.y run ' + call), []);
+    assert.deepEqual(check(base + ' set value {x:1,y:2}', 'function game:typed with storage game:draw args')
+        .map(item => item[1]), ['HMF4002']);
+    assert.deepEqual(check('execute if entity @s run ' + base + '.x set value 1', call),
+        [missing(1, 'x'), missing(1, 'y')]);
 });
 
 test('compares storage copy source types and exposes source path symbols', () => {

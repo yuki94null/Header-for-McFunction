@@ -1,5 +1,11 @@
 # 変更履歴
 
+## 0.33.1
+
+- `return run function` にも、関数の引数検査・補完・定義ジャンプを適用します。
+- `data modify … compute` と `execute store … storage` で、コマンドが指定する数値型を代入先の型と照合します。
+- `with storage` の必須引数を検査するとき、直前に続く `set value` と、呼び出しを囲む `execute if data storage` からフィールドの存在を確認します。
+
 ## 0.33.0
 
 - VS Code で `hmf.config.json` の項目補完と入力検証に対応。CLI と言語サーバーも、設定形式や値が不正な場合に HMF1001 を報告します。

@@ -74,10 +74,33 @@ function executeContext(line, index) {
     if (!prefix) return null;
     let cursor = prefix[0].length;
     let declaration = null;
+    const storageGuards = [];
+    const storageWrites = [];
     for (;;) {
         const rest = line.slice(cursor);
         const run = /^run\s+/.exec(rest);
-        if (run) return { declaration, commandStart: cursor + run[0].length };
+        if (run) return { declaration, commandStart: cursor + run[0].length, storageGuards, storageWrites };
+        const storage = /^(if\s+data|unless\s+data|store\s+(?:result|success))\s+storage\s+([a-z0-9_./:-]+)\s+/.exec(rest);
+        if (storage) {
+            const [clause, action, id] = storage;
+            const start = cursor + clause.length;
+            const end = argumentEnd(line, start);
+            if (end == null || end === start) return null;
+            const path = line.slice(start, end);
+            if (/^store\s/.test(action)) {
+                const output = /^\s+(byte|short|int|long|float|double)\s+[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s+/.exec(line.slice(end));
+                if (!output) return null;
+                const typeStart = end + output[0].indexOf(output[1]);
+                storageWrites.push({ id, path, pathStart: start, name: output[1], start: typeStart, end: typeStart + output[1].length });
+                cursor = end + output[0].length;
+            } else {
+                const gap = /^\s+/.exec(line.slice(end));
+                if (!gap) return null;
+                if (/^if\s/.test(action)) storageGuards.push({ id, path });
+                cursor = end + gap[0].length;
+            }
+            continue;
+        }
         const clause = /^(as|at|if\s+entity|unless\s+entity)\s+/.exec(rest);
         if (!clause) return null;
         const start = cursor + clause[0].length;

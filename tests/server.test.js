@@ -156,6 +156,32 @@ test('isolates nested datapacks and refreshes diagnostics after deletion', { tim
         assert.equal(circular.status, 1, circular.stderr);
         assert.ok(JSON.parse(circular.stdout).diagnostics.some(item =>
             item.code === 'HMF5003' && item.message.includes('Circular')));
+        const drawingHeader = put('first/data/game/header/draw.hmf',
+            'namespace game; storage game:draw { int? x; int? y; } function game:draw { int x; int y; }');
+        const drawingSource = [
+            'data modify storage game:draw x set value 1',
+            'data modify storage game:draw y set value 2',
+            'return run function game:draw with storage game:draw',
+            'execute if data storage game:draw x run function game:draw with storage game:draw',
+            'data modify storage game:draw x set compute default float 1.5',
+            'execute store result storage game:draw x double 1 run data get storage game:draw x'
+        ].join('\n');
+        const drawing = put('first/data/game/function/draw.mcfunction', drawingSource);
+        await connection.sendNotification('workspace/didChangeWatchedFiles', {
+            changes: [{ uri: uri(drawingHeader), type: 1 }, { uri: uri(drawing), type: 1 }]
+        });
+        await connection.sendNotification('textDocument/didOpen', {
+            textDocument: { uri: uri(drawing), version: 1, text: drawingSource, languageId: 'plaintext' }
+        });
+        const expectedDrawingDiagnostics = [[4, 'HMF4001'], [5, 'HMF3001'], [6, 'HMF3001']];
+        await waitFor(() => diagnostics.get(uri(drawing))?.length === expectedDrawingDiagnostics.length);
+        assert.deepEqual(diagnostics.get(uri(drawing)).map(item => [item.range.start.line + 1, item.code]),
+            expectedDrawingDiagnostics);
+        const checkedDrawing = cli(root, '--format', 'json');
+        assert.equal(checkedDrawing.status, 1, checkedDrawing.stderr);
+        assert.deepEqual(JSON.parse(checkedDrawing.stdout).diagnostics
+            .filter(item => item.file === 'first/data/game/function/draw.mcfunction').map(item => [item.line, item.code]),
+        expectedDrawingDiagnostics);
         await connection.sendRequest('shutdown');
         await connection.sendNotification('exit');
     } finally {

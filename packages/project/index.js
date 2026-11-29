@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { minimatch } = require('minimatch');
-const { inspectLine } = require('../minecraft');
+const { inspectLine, trackStoragePresence } = require('../minecraft');
 const schema = require('./hmf.config.schema.json');
 
 function read(file) {
@@ -179,12 +179,14 @@ function documentSettings(pack, filename) {
 }
 
 function inspectDocument(pack, filename, source) {
-    const settings = documentSettings(pack, filename);
+    const storagePresence = new Set();
+    const settings = { ...documentSettings(pack, filename), storagePresence };
     const diagnostics = [];
     source.split(/\r\n|\r|\n/).forEach((line, number) => {
         for (const item of inspectLine(line, pack.index, settings).diagnostics) {
             diagnostics.push({ ...item, line: number });
         }
+        trackStoragePresence(line, storagePresence);
     });
     return diagnostics;
 }

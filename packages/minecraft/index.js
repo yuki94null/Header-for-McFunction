@@ -114,9 +114,9 @@ function readSnbt(text, offset) {
 }
 
 const command = /^\s*data\s+modify\s+storage\s+/;
-function context(line) {
-    const prefix = command.exec(line);
-    return prefix ? storageContext(line, prefix[0].length) : null;
+function context(line, start = 0) {
+    const prefix = command.exec(line.slice(start));
+    return prefix ? storageContext(line, start + prefix[0].length) : null;
 }
 
 function storageContext(line, start, afterId = start + /^\S*/.exec(line.slice(start))[0].length) {
@@ -180,6 +180,56 @@ function pathTokens(path, start, allowIncompleteField = false) {
 
 const arrayElements = new Map([['byte_array', 'byte'], ['int_array', 'int'], ['long_array', 'long']]);
 const qualifiedId = value => value.includes(':') ? value : 'minecraft:' + value;
+const fieldPath = parts => parts?.every(part => part.kind === 'field') ? parts.map(part => part.key ?? part.text) : null;
+const presenceKey = (id, parts) => JSON.stringify([qualifiedId(id), ...parts]);
+
+function rememberFields(known, id, parts) {
+    for (let end = 1; end <= parts.length; end++) known.add(presenceKey(id, parts.slice(0, end)));
+}
+
+function trackStoragePresence(line, known) {
+    if (/^\s*(?:#|$)/.test(line)) return;
+    const target = context(line);
+    const path = target?.path && fieldPath(pathTokens(target.path, target.pathStart));
+    const set = path && /^\s+set\s+value\s+/.exec(line.slice(target.pathEnd));
+    const literal = set && readSnbt(line, target.pathEnd + set[0].length);
+    if (!literal || !resource.test(qualifiedId(target.id.text))) {
+        known.clear();
+        return;
+    }
+    const descendants = presenceKey(target.id.text, path).slice(0, -1) + ',';
+    for (const key of known) if (key.startsWith(descendants)) known.delete(key);
+    rememberFields(known, target.id.text, path);
+    function addMembers(value, parts) {
+        for (const [key, member] of value.fields ?? []) {
+            const child = [...parts, key];
+            known.add(presenceKey(target.id.text, child));
+            addMembers(member.value, child);
+        }
+    }
+    addMembers(literal, path);
+}
+
+function computeOutput(line, pathEnd) {
+    if (pathEnd == null) return null;
+    const prefix = /^\s+(set|merge|append|prepend|insert\s+-?\d+)\s+compute\s+(default|entity|block)\s+/.exec(line.slice(pathEnd));
+    if (!prefix) return null;
+    let start = pathEnd + prefix[0].length;
+    const targets = { default: 0, entity: 1, block: 3 }[prefix[2]];
+    for (let i = 0; i < targets; i++) {
+        const end = argumentEnd(line, start);
+        const gap = end != null && /^\s+/.exec(line.slice(end));
+        if (!gap || end === start) return null;
+        start = end + gap[0].length;
+    }
+    const type = /^(integer|float)\s+(?=\S)/.exec(line.slice(start));
+    if (!type) return null;
+    const providerStart = start + type[0].length;
+    const providerEnd = argumentEnd(line, providerStart);
+    if (providerEnd == null || line.slice(providerEnd).trim()) return null;
+    return { operation: prefix[1], name: type[1] === 'integer' ? 'int' : 'float', start, end: start + type[1].length };
+}
+
 function indexedType(type) {
     const scalar = arrayElements.get(type.nbt ?? type.name);
     return type.element ?? (scalar ? { name: scalar } : null);
@@ -330,7 +380,9 @@ function functionContext(line, commandStart) {
 }
 
 function functionCall(line, index, execution = executeContext(line, index)) {
-    return functionContext(line, execution?.commandStart ?? 0);
+    const commandStart = execution?.commandStart ?? 0;
+    const returned = /^\s*return\s+run\s+/.exec(line.slice(commandStart));
+    return functionContext(line, commandStart + (returned?.[0].length ?? 0));
 }
 
 function functionStorage(line, start) {
@@ -338,7 +390,7 @@ function functionStorage(line, start) {
     return prefix ? storageContext(line, start + prefix[0].length) : null;
 }
 
-function inspectStorageArguments(line, ctx, expected, index, config, result, emitMacro) {
+function inspectStorageArguments(line, ctx, expected, index, config, result, emitMacro, guards) {
     const hasPath = Boolean(ctx.path);
     const path = hasPath ? pathTokens(ctx.path, ctx.pathStart) : [];
     const source = index.storage.get(ctx.id.text);
@@ -361,18 +413,25 @@ function inspectStorageArguments(line, ctx, expected, index, config, result, emi
         emit('HMF3002', part, message, severities[config.unknownField] ?? 1));
     if (!actual) return;
     const location = path.at(-1) ?? ctx.id;
-    compareTypes(expected, actual, (code, message) => emitMacro(code, location, message));
+    const base = fieldPath(path);
+    const known = guards.length ? new Set(config.storagePresence) : config.storagePresence;
+    for (const guard of guards) {
+        const guarded = fieldPath(pathTokens(guard.path, 0));
+        if (guarded) rememberFields(known, guard.id, guarded);
+    }
+    const present = base && known?.size ? (parts => known.has(presenceKey(ctx.id.text, [...base, ...parts]))) : undefined;
+    compareTypes(expected, actual, (code, message) => emitMacro(code, location, message), undefined, present);
 }
 
-function compareTypes(expected, actual, emit, copyOptions) {
-    function compare(wanted, supplied, name = '', report = emit, partial = copyOptions?.partial) {
+function compareTypes(expected, actual, emit, copyOptions, present) {
+    function compare(wanted, supplied, name = '', report = emit, partial = copyOptions?.partial, parts = present ? [] : null) {
         const subject = name ? (copyOptions ? `Field ${name}` : `Argument ${name}`)
             : copyOptions ? 'Source value' : 'Storage arguments';
         if (wanted.name === 'any' || supplied.name === 'any') return;
         if (supplied.alternatives) {
             for (const alternative of supplied.alternatives) {
                 const issues = [];
-                compare(wanted, alternative, name, (...issue) => issues.push(issue), partial);
+                compare(wanted, alternative, name, (...issue) => issues.push(issue), partial, parts);
                 if (issues.length) {
                     report('HMF3001', `${subject} may contain an incompatible type from ${supplied.display ?? supplied.name}.`);
                     break;
@@ -383,24 +442,26 @@ function compareTypes(expected, actual, emit, copyOptions) {
         if (wanted.alternatives) {
             const compatible = wanted.alternatives.some(alternative => {
                 let valid = true;
-                compare(alternative, supplied, name, () => { valid = false; }, partial);
+                compare(alternative, supplied, name, () => { valid = false; }, partial, parts);
                 return valid;
             });
             if (!compatible) report('HMF3001', `${subject}: expected ${wanted.display ?? wanted.name}; found ${supplied.name}.`);
             return;
         }
         if (wanted.element && supplied.element) {
-            compare(wanted.element, supplied.element, name + '[]', report, false);
+            compare(wanted.element, supplied.element, name + '[]', report, false, null);
             return;
         }
         if (wanted.fields && supplied.fields) {
             for (const [key, field] of wanted.fields) {
                 const argument = supplied.fields.get(key);
                 const member = name ? name + '.' + key : key;
-                if (!partial && (!argument || (argument.resolved.optional && !field.resolved.optional))) {
-                    if (!field.resolved.optional) report('HMF3003', `Required field may be absent: ${member}.`);
+                const memberParts = parts && [...parts, key];
+                if (!partial && !field.resolved.optional &&
+                    (!argument || (argument.resolved.optional && !(memberParts && present?.(memberParts))))) {
+                    report('HMF3003', `Required field may be absent: ${member}.`);
                 }
-                if (argument) compare(field.resolved, argument.resolved, member, report, partial);
+                if (argument) compare(field.resolved, argument.resolved, member, report, partial, memberParts);
             }
             if (copyOptions?.checkExtraFields && !wanted.componentMap) {
                 for (const key of supplied.fields.keys()) {
@@ -437,7 +498,7 @@ function storageCopySource(line, destination) {
     return prefix ? { ...storageContext(line, destination.pathEnd + prefix[0].length), operation: prefix[1] } : null;
 }
 
-function inspectFunction(line, ctx, index, config) {
+function inspectFunction(line, ctx, index, config, guards) {
     const result = { diagnostics: [], symbols: [] };
     const declaration = resource.test(ctx.id) && index.functions.get(ctx.id);
     if (!declaration || declaration.invalid) return result;
@@ -452,7 +513,7 @@ function inspectFunction(line, ctx, index, config) {
     }
     const storage = functionStorage(line, ctx.argumentsStart);
     if (storage) {
-        inspectStorageArguments(line, storage, type, index, config, result, emitMacro);
+        inspectStorageArguments(line, storage, type, index, config, result, emitMacro, guards);
         return result;
     }
     const args = line.slice(ctx.argumentsStart);
@@ -470,6 +531,22 @@ function inspectFunction(line, ctx, index, config) {
 }
 
 function inspectLine(line, index, config = {}) {
+    const execution = executeContext(line, index);
+    const result = inspectCommand(line, index, config, execution);
+    for (const output of execution?.storageWrites ?? []) {
+        const declaration = index.storage.get(output.id);
+        const path = pathTokens(output.path, output.pathStart);
+        if (!declaration || declaration.invalid || !path) continue;
+        const destination = resolvePath(declaration.resolved, path, result.symbols, () => {});
+        if (destination && config.mode !== 'off') {
+            compareTypes(destination, output, (code, message) =>
+                result.diagnostics.push(diagnostic(code, output, message)), {});
+        }
+    }
+    return result;
+}
+
+function inspectCommand(line, index, config, execution) {
     if (/^\s*\$/.test(line)) {
         const result = { diagnostics: [], symbols: [] };
         const declaration = index.functions.get(config.functionId);
@@ -512,12 +589,11 @@ function inspectLine(line, index, config = {}) {
     }
     const score = scoreboardContext(line);
     if (score) return inspectScoreboard(line, score, index, config);
-    const execution = executeContext(line, index);
     const call = functionCall(line, index, execution);
-    if (call) return inspectFunction(line, call, index, config);
+    if (call) return inspectFunction(line, call, index, config, execution?.storageGuards ?? []);
     const result = { diagnostics: [], symbols: [] };
     const typed = typedDataContext(line, index, execution);
-    const ctx = typed ?? context(line);
+    const ctx = typed ?? context(line, execution?.commandStart);
     if (!ctx || (!typed && !resource.test(ctx.id.text))) return result;
     const declaration = typed?.declaration ?? index.storage.get(ctx.id.text);
     if (declaration && !declaration.invalid) result.symbols.push({ token: ctx.id, declaration, type: declaration.resolved });
@@ -530,6 +606,7 @@ function inspectLine(line, index, config = {}) {
     const read = typed?.read && /^\s*(?:-?(?:\d+(?:\.\d*)?|\.\d+)\s*)?$/.test(suffix);
     const tail = typed?.read ? null : /^\s+(set|merge|append|prepend|insert\s+-?\d+)\s+value\s+/.exec(suffix);
     const value = tail ? readSnbt(line, ctx.pathEnd + tail[0].length) : null;
+    const computed = !typed?.read && computeOutput(line, ctx.pathEnd);
     const path = pathTokens(ctx.path, ctx.pathStart ?? 0);
     if (!path) return result;
     const source = !typed ? storageCopySource(line, ctx) : null;
@@ -573,7 +650,7 @@ function inspectLine(line, index, config = {}) {
         return result;
     }
     if (!declaration) {
-        if (value && !index.incomplete) {
+        if ((value || computed) && !index.incomplete) {
             emit('HMF5001', ctx.id, `Undeclared storage: ${ctx.id.text}.`, severities[config.unknownStorage] ?? (mode === 'strict' ? 2 : 0));
         }
         return result;
@@ -581,8 +658,16 @@ function inspectLine(line, index, config = {}) {
     if (declaration.invalid) return result;
     const unknownField = severities[config.unknownField] ?? 1;
     const type = resolvePath(declaration.resolved, path, result.symbols, (part, message) => {
-        if (value || read) emit('HMF3002', part, message, unknownField);
+        if (value || read || computed) emit('HMF3002', part, message, unknownField);
     });
+    if (type && computed) {
+        if (computed.operation === 'merge') emit('HMF3001', computed, 'Merge requires a compound source.');
+        else {
+            const target = computed.operation === 'set' ? type : insertionType(type);
+            if (!target) emit('HMF3001', computed, insertionError(type));
+            else compareTypes(target, computed, (code, message) => emit(code, computed, message), {});
+        }
+    }
     if (!type || !value) return result;
     const resourceLevel = resourceSeverity(config);
     const catalog = !index.incomplete && resourceLevel ? index.resources : undefined;
@@ -669,7 +754,7 @@ function complete(line, cursor, index, config = {}) {
     if (call) return completeFunction(line, cursor, call, index);
     const typed = typedDataContext(line, index, execution);
     if (typed) return completeDataPath(line, cursor, typed, typed.declaration, !typed.read, index.resources);
-    const ctx = context(line);
+    const ctx = context(line, execution?.commandStart);
     const source = ctx && storageCopySource(line, ctx);
     if (source && cursor >= source.id.start) return completeStorage(line, cursor, source, index);
     return ctx ? completeStorage(line, cursor, ctx, index, true) : [];
@@ -782,4 +867,4 @@ function resourceFilesAt(line, cursor, index) {
     return [...files];
 }
 
-module.exports = { complete, inspectLine, readSnbt, functionCall, resourceFilesAt };
+module.exports = { complete, inspectLine, readSnbt, functionCall, resourceFilesAt, trackStoragePresence };
