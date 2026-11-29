@@ -1,0 +1,169 @@
+const assert = require('node:assert/strict');
+const { spawn, spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const test = require('node:test');
+const { createMessageConnection, StreamMessageReader, StreamMessageWriter } = require('vscode-languageserver/node');
+
+test('isolates nested datapacks and refreshes diagnostics after deletion', { timeout: 10000 }, async () => {
+    const base = fs.realpathSync(os.tmpdir());
+    const root = fs.mkdtempSync(path.join(base, 'hmf-test-'));
+    const uri = file => pathToFileURL(file).href;
+    function put(relative, text) {
+        const file = path.join(root, relative);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, text);
+        return file;
+    }
+    function pack(relative, type) {
+        put(relative + '/pack.mcmeta', '{}');
+        const header = put(relative + '/data/game/header/state.hmf',
+            `namespace game; storage game:runtime { ${type} hp; }`);
+        const text = 'data modify storage game:runtime hp set value 1';
+        const main = put(relative + '/data/game/function/main.mcfunction', text);
+        return { header, main, text };
+    }
+    const first = pack('first', 'int');
+    const second = pack('first/second', 'string');
+    const closed = put('first/data/game/function/closed.mcfunction', first.text);
+    const cliWithInput = (input, ...args) => spawnSync(process.execPath, [
+        path.resolve(__dirname, '../packages/cli/index.js'), ...args
+    ], { input, encoding: 'utf8', timeout: 8000 });
+    const cli = (...args) => cliWithInput(undefined, ...args);
+    const child = spawn(process.execPath, [path.resolve(__dirname, '../packages/language-server/index.js'), '--stdio'],
+        { stdio: ['pipe', 'pipe', 'inherit'] });
+    const connection = createMessageConnection(new StreamMessageReader(child.stdout), new StreamMessageWriter(child.stdin));
+    const diagnostics = new Map();
+    connection.onNotification('textDocument/publishDiagnostics', params => diagnostics.set(params.uri, params.diagnostics));
+    connection.listen();
+    async function waitFor(predicate) {
+        for (let attempt = 0; attempt < 80; attempt++) {
+            if (predicate()) return;
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        assert.fail('Expected diagnostics were not published.');
+    }
+    try {
+        const failed = cli(root, '--format', 'json');
+        assert.equal(failed.status, 1, failed.stderr);
+        const batch = JSON.parse(failed.stdout);
+        assert.equal(batch.packs, 2);
+        assert.equal(batch.functions, 3);
+        assert.deepEqual(batch.diagnostics.map(({ file, code, line }) => [file, code, line]),
+            [['first/second/data/game/function/main.mcfunction', 'HMF3001', 1]]);
+        assert.equal(cli(path.dirname(first.header)).status, 2);
+        assert.equal(cli(root, '--format', 'invalid').status, 2);
+        const inferred = cliWithInput('{amount:5}', 'infer', 'game:arguments', '-');
+        assert.equal(inferred.status, 0, inferred.stderr);
+        assert.match(inferred.stdout, /storage game:arguments \{\n    int amount;/);
+        await connection.sendRequest('initialize', {
+            processId: process.pid, rootUri: uri(root), capabilities: { workspace: { workspaceFolders: true } },
+            workspaceFolders: [{ uri: uri(root), name: 'test' }]
+        });
+        await connection.sendNotification('initialized', {});
+        for (const pack of [first, second]) {
+            await connection.sendNotification('textDocument/didOpen', {
+                textDocument: { uri: uri(pack.main), version: 1, text: pack.text, languageId: 'plaintext' }
+            });
+        }
+        await waitFor(() => diagnostics.get(uri(second.main))?.[0]?.code === 'HMF3001');
+        assert.deepEqual(diagnostics.get(uri(first.main)), []);
+        const references = await connection.sendRequest('textDocument/references', {
+            textDocument: { uri: uri(first.main) },
+            position: { line: 0, character: first.text.indexOf(' hp ') + 1 },
+            context: { includeDeclaration: true }
+        });
+        assert.deepEqual(references.map(item => item.uri).sort(), [uri(first.header), uri(first.main), uri(closed)].sort());
+        const headerText = fs.readFileSync(first.header, 'utf8');
+        await connection.sendNotification('textDocument/didOpen', {
+            textDocument: { uri: uri(first.header), version: 1, text: headerText, languageId: 'hmf' }
+        });
+        const fromHeader = await connection.sendRequest('textDocument/references', {
+            textDocument: { uri: uri(first.header) },
+            position: { line: 0, character: headerText.indexOf('hp') },
+            context: { includeDeclaration: false }
+        });
+        assert.deepEqual(fromHeader.map(item => item.uri).sort(), [uri(first.main), uri(closed)].sort());
+        const symbols = await connection.sendRequest('textDocument/documentSymbol', { textDocument: { uri: uri(first.header) } });
+        assert.deepEqual(symbols.map(symbol => [symbol.name, symbol.children.map(child => child.name)]),
+            [['game:runtime', ['hp']]]);
+        await connection.sendNotification('textDocument/didClose', { textDocument: { uri: uri(first.header) } });
+        await connection.sendNotification('textDocument/didOpen', {
+            textDocument: { uri: uri(closed), version: 1, text: '# unsaved comment', languageId: 'plaintext' }
+        });
+        const buffered = await connection.sendRequest('textDocument/references', {
+            textDocument: { uri: uri(first.main) },
+            position: { line: 0, character: first.text.indexOf(' hp ') + 1 },
+            context: { includeDeclaration: false }
+        });
+        assert.deepEqual(buffered.map(item => item.uri), [uri(first.main)]);
+        fs.unlinkSync(second.header);
+        await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: uri(second.header), type: 3 }] });
+        await waitFor(() => diagnostics.get(uri(second.main))?.length === 0);
+        assert.equal(cli(root).status, 0);
+        const config = put('first/second/hmf.config.json', '{"typeChecking":{"mode":"strict"}}');
+        await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: uri(config), type: 1 }] });
+        await waitFor(() => diagnostics.get(uri(second.main))?.[0]?.code === 'HMF5001');
+        assert.equal(cli(root).status, 0);
+        assert.equal(cli(root, '--warnings-as-errors').status, 1);
+        assert.deepEqual(diagnostics.get(uri(first.main)), []);
+        put('first/second/hmf.config.json', '{"typeChecking":{"mode":"typo"}}');
+        await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: uri(config), type: 2 }] });
+        await waitFor(() => diagnostics.get(uri(config))?.[0]?.code === 'HMF1001');
+        const invalidSettings = cli(root, '--format', 'json');
+        assert.equal(invalidSettings.status, 1, invalidSettings.stderr);
+        assert.deepEqual(JSON.parse(invalidSettings.stdout).diagnostics.map(item => item.code), ['HMF1001']);
+        put('first/second/hmf.config.json', '\uFEFF{"typeChecking":{"mode":"normal"}}');
+        await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: uri(config), type: 2 }] });
+        await waitFor(() => diagnostics.get(uri(config))?.length === 0);
+        assert.equal(cli(root).status, 0);
+        const signature = 'namespace game; function game:run { int amount; } storage game:rename_args { int amount; }';
+        const renameHeader = put('first/data/game/header/macro.hmf', signature);
+        const caller = put('first/data/game/function/caller.mcfunction', 'function game:run with storage game:rename_args');
+        await connection.sendNotification('textDocument/didOpen', {
+            textDocument: { uri: uri(renameHeader), version: 1, text: signature, languageId: 'hmf' }
+        });
+        await connection.sendNotification('workspace/didChangeWatchedFiles', {
+            changes: [{ uri: uri(renameHeader), type: 1 }, { uri: uri(caller), type: 1 }]
+        });
+        const renameParams = {
+            textDocument: { uri: uri(renameHeader) },
+            position: { line: 0, character: signature.indexOf('amount') }
+        };
+        for (let attempt = 0; attempt < 20; attempt++) {
+            const prepared = await connection.sendRequest('textDocument/prepareRename', renameParams);
+            if (prepared) break;
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        await assert.rejects(connection.sendRequest('textDocument/rename', { ...renameParams, newName: 'total' }),
+            /requires inline arguments/);
+        put('third/pack.mcmeta', '{}');
+        put('third/data/shared/header/types.hmf', 'namespace shared; struct Player { int hp; }');
+        put('first/hmf.config.json', '{"dependencies":["../third"]}');
+        put('first/second/hmf.config.json', '{"dependencies":[".."]}');
+        put('first/second/data/game/header/import.hmf', 'namespace game; storage game:consumer { shared:Player player; }');
+        put('first/second/data/game/function/import.mcfunction', 'data modify storage game:consumer player.hp set value "wrong"');
+        const imported = cli(root, '--format', 'json');
+        assert.equal(imported.status, 1, imported.stderr);
+        assert.deepEqual(JSON.parse(imported.stdout).diagnostics.map(item => item.code), ['HMF3001']);
+        const isolated = cli(path.join(root, 'first', 'second'), '--format', 'json');
+        assert.equal(isolated.status, 1, isolated.stderr);
+        assert.deepEqual(JSON.parse(isolated.stdout).diagnostics.map(item => item.code), ['HMF5003']);
+        put('third/hmf.config.json', '{"dependencies":["../first"]}');
+        const circular = cli(root, '--format', 'json');
+        assert.equal(circular.status, 1, circular.stderr);
+        assert.ok(JSON.parse(circular.stdout).diagnostics.some(item =>
+            item.code === 'HMF5003' && item.message.includes('Circular')));
+        await connection.sendRequest('shutdown');
+        await connection.sendNotification('exit');
+    } finally {
+        connection.dispose();
+        child.kill();
+        const safeRoot = fs.realpathSync(root);
+        if (path.dirname(safeRoot) === base && path.basename(safeRoot).startsWith('hmf-test-')) {
+            fs.rmSync(safeRoot, { recursive: true, force: true });
+        }
+    }
+});

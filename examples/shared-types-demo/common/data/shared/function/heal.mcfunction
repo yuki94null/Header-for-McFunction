@@ -1,0 +1,1 @@
+say Shared function

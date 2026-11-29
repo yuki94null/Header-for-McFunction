@@ -1,0 +1,5 @@
+namespace shared;
+
+struct Player {
+    int hp;
+}

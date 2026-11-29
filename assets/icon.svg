@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+  <defs>
+    <path id="shell"
+          d="M0 0 L42 24 V72 L0 96 L-42 72 V24Z"/>
+
+    <g id="cube" fill="none"
+       stroke-linejoin="round" stroke-linecap="round">
+      <use href="#shell"/>
+      <path d="M-42 24 L0 48 L42 24 M0 48 V96"/>
+    </g>
+
+    <!-- HMF occlusion -->
+    <mask id="occlusion" maskUnits="userSpaceOnUse"
+          x="0" y="0" width="200" height="200">
+      <rect width="200" height="200" fill="white"/>
+      <use href="#shell"
+           transform="translate(157,116) scale(.83)"
+           fill="black" stroke="black"
+           stroke-width="9" stroke-linejoin="round"/>
+    </mask>
+
+    <!-- Cut the inner cube using the outer cube edges -->
+    <mask id="core-cut" maskUnits="userSpaceOnUse"
+          x="-50" y="-10" width="100" height="116">
+      <rect x="-50" y="-10" width="100" height="116"
+            fill="white"/>
+      <use href="#cube"
+           stroke="black" stroke-width="10"/>
+    </mask>
+
+    <!-- Command indicators -->
+    <g id="indicators">
+      <g fill="#9da58a">
+        <rect x="15" y="15" width="12" height="12" rx="1.5"/>
+        <rect x="33" y="33" width="12" height="12" rx="1.5"/>
+      </g>
+      <g fill="#b6978c">
+        <rect x="33" y="15" width="12" height="12" rx="1.5"/>
+        <rect x="15" y="33" width="12" height="12" rx="1.5"/>
+      </g>
+    </g>
+  </defs>
+
+  <!-- HMF -->
+  <g mask="url(#occlusion)">
+    <g transform="translate(100,26.56) scale(1.53)">
+      <use href="#cube"
+           stroke="#82b363" stroke-width="2.5"/>
+
+      <g fill="#82b363">
+        <path transform="matrix(.7,-.4,.7,.4,-42,24)"
+              d="M12 12 H21 V25 H39 V12 H48 V48
+                 H39 V35 H21 V48 H12Z"/>
+
+        <path transform="matrix(.7,.4,0,.8,-42,24)"
+              d="M12 12 H21 V18 H27 V24 H33 V18
+                 H39 V12 H48 V48 H39 V30 H33 V36
+                 H27 V30 H21 V48 H12Z"/>
+
+        <path transform="matrix(.7,-.4,0,.8,0,48)"
+              d="M12 12 H48 V21 H21 V26 H42 V35
+                 H21 V48 H12Z"/>
+      </g>
+    </g>
+  </g>
+
+  <!-- Nested Command Block -->
+  <g transform="translate(157,116) scale(.83)">
+
+    <!-- Inner cube with knockout -->
+    <g mask="url(#core-cut)">
+      <g transform="translate(0,14.4) scale(.7)">
+        <use href="#cube"
+             stroke="#c7bba5" stroke-width="4.5"/>
+
+        <use href="#indicators"
+             transform="matrix(.7,-.4,.7,.4,-42,24)"/>
+
+        <use href="#indicators"
+             transform="matrix(.7,.4,0,.8,-42,24)"/>
+
+        <use href="#indicators"
+             transform="matrix(.7,-.4,0,.8,0,48)"/>
+      </g>
+    </g>
+
+    <!-- Outer cube: foreground -->
+    <use href="#cube"
+         stroke="#b99a7c" stroke-width="3.5"/>
+  </g>
+</svg>

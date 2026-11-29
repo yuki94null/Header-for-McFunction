@@ -1,0 +1,11 @@
+namespace game;
+
+enum Difficulty : int {
+    EASY = 0,
+    NORMAL = 1,
+    HARD = 2
+}
+
+scoreboard game.hp : int;
+scoreboard game.alive : bool;
+scoreboard game.state : Difficulty;

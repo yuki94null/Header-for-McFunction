@@ -1,0 +1,16 @@
+namespace game;
+
+struct EntityStats {
+    int hp;
+}
+
+struct EnemyStats extends EntityStats {
+    int damage;
+}
+
+class Champion extends EntityStats {
+    string name;
+}
+
+storage game:enemy : EnemyStats;
+storage game:champion : Champion;

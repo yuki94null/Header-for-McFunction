@@ -1,0 +1,13 @@
+namespace game;
+
+class Fighter {
+    int hp;
+
+    function init = game:fighter/init;
+    function damage = game:fighter/damage {
+        int amount;
+        string target;
+    };
+}
+
+storage game:fighter : Fighter;

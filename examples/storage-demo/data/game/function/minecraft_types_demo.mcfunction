@@ -1,0 +1,9 @@
+data modify storage game:references worldId set value "minecraft:overworld"
+data modify storage game:references reward set value "minecraft:diamond"
+data modify storage game:references reward set value "minecraft:Diamond"
+data modify storage game:references callback set value "game:fighter/damage"
+data modify storage game:references owner set value [I;1,2,3,4]
+data modify storage game:references owner set value [I;1,2,3]
+data modify storage game:references owner append value 5
+data modify storage game:references target set value "@e[type=minecraft:marker,limit=1]"
+data modify storage game:references target set value "@e[limit=0]"

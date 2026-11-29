@@ -1,0 +1,39 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "HMF Datapack configuration",
+  "type": "object",
+  "properties": {
+    "include": {
+      "description": "Header glob patterns relative to the Datapack root.",
+      "type": "array",
+      "items": { "type": "string" },
+      "default": ["data/**/*.hmf"]
+    },
+    "exclude": {
+      "description": "Header glob patterns to exclude.",
+      "type": "array",
+      "items": { "type": "string" },
+      "default": []
+    },
+    "dependencies": {
+      "description": "Relative paths to other Datapack roots in the workspace.",
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "default": []
+    },
+    "typeChecking": {
+      "type": "object",
+      "properties": {
+        "mode": { "enum": ["off", "basic", "normal", "strict"], "default": "normal" },
+        "unknownStorage": { "$ref": "#/definitions/severity", "description": "Default is warning in strict mode, ignore otherwise." },
+        "unknownField": { "$ref": "#/definitions/severity", "default": "error" },
+        "unknownMacroArgument": { "$ref": "#/definitions/severity", "default": "warning" },
+        "unknownResource": { "$ref": "#/definitions/severity", "description": "Default is warning in strict mode, ignore otherwise." },
+        "giveComponents": { "type": "boolean", "default": false }
+      }
+    }
+  },
+  "definitions": {
+    "severity": { "enum": ["ignore", "hint", "info", "warning", "error"] }
+  }
+}

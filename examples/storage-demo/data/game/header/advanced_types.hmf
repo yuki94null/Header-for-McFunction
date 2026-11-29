@@ -1,0 +1,19 @@
+namespace game;
+
+type Measurement = int | float;
+
+enum RoundState : string {
+    WAITING = "waiting",
+    ACTIVE = "active"
+}
+
+struct Round {
+    RoundState state;
+    Measurement time;
+    string? label;
+}
+
+storage game:round {
+    Round current;
+    Round[] history;
+}

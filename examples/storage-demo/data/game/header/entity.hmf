@@ -1,0 +1,14 @@
+namespace game;
+
+struct MarkerPlayer {
+    int hp;
+    string name;
+}
+
+entity minecraft:marker {
+    compound data;
+}
+
+entity minecraft:marker where tag = "game.player" {
+    MarkerPlayer data;
+}

@@ -1,0 +1,6 @@
+namespace game;
+
+block minecraft:chest {
+    string? CustomName;
+    compound[] Items;
+}

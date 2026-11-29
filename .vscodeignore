@@ -1,0 +1,12 @@
+.git/**
+.gitignore
+.vscode/**
+.vscode-test/**
+tests/**
+scripts/**
+examples/**
+AGENTS.md
+assets/icon.svg
+HMF-spec*.md
+*.vsix
+*.zip

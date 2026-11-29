@@ -1,0 +1,25 @@
+namespace game;
+
+struct CopyProfile {
+    int hp;
+    string name;
+}
+
+storage game:copy_output {
+    CopyProfile player;
+    int[] history;
+}
+
+storage game:copy_input {
+    CopyProfile player;
+    string label;
+    int hp;
+}
+
+storage game:copy_patch {
+    int hp;
+}
+
+storage game:copy_bad_patch {
+    string hp;
+}

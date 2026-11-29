@@ -1,0 +1,9 @@
+namespace game;
+
+storage game:references {
+    resource worldId;
+    resource<item> reward;
+    resource<function> callback;
+    uuid owner;
+    selector target;
+}

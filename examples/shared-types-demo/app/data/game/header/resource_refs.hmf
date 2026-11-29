@@ -1,0 +1,6 @@
+namespace game;
+
+storage game:callbacks {
+    resource<function> callback;
+    resource<predicate> condition;
+}

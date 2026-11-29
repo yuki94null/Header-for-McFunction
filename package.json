@@ -1,0 +1,72 @@
+{
+  "name": "header-for-mcfunction",
+  "displayName": "Header for Minecraft Function",
+  "description": "Storage type checking and editor support for Minecraft Java Datapacks",
+  "version": "0.33.0",
+  "publisher": "yuki94null",
+  "icon": "assets/icon.png",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters"
+  ],
+  "main": "./packages/vscode/extension.js",
+  "bin": {
+    "hmf": "./packages/cli/index.js"
+  },
+  "activationEvents": [
+    "onLanguage:hmf",
+    "workspaceContains:**/pack.mcmeta"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "contributes": {
+    "jsonValidation": [
+      {
+        "fileMatch": "hmf.config.json",
+        "url": "./packages/project/hmf.config.schema.json"
+      }
+    ],
+    "languages": [
+      {
+        "id": "hmf",
+        "aliases": [
+          "HMF"
+        ],
+        "extensions": [
+          ".hmf"
+        ]
+      }
+    ],
+    "grammars": [
+      {
+        "language": "hmf",
+        "scopeName": "source.hmf",
+        "path": "./packages/vscode/syntaxes/hmf.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "hmf.storageCompletion",
+        "title": "HMF: Storage の補完"
+      }
+    ]
+  },
+  "scripts": {
+    "check": "node packages/cli/index.js",
+    "test": "node --test tests/core.test.js tests/server.test.js",
+    "package": "vsce package --allow-missing-repository"
+  },
+  "dependencies": {
+    "minimatch": "^11.0.9",
+    "vscode-languageclient": "^9.0.1",
+    "vscode-languageserver": "^9.0.1",
+    "vscode-languageserver-textdocument": "^1.0.12"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^3.0.0"
+  }
+}

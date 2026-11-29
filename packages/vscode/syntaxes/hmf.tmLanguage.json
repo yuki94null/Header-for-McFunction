@@ -1,0 +1,12 @@
+{
+  "name": "HMF",
+  "scopeName": "source.hmf",
+  "patterns": [
+    { "name": "comment.line.double-slash.hmf", "match": "//.*$" },
+    { "name": "comment.block.hmf", "begin": "/\\*", "end": "\\*/" },
+    { "name": "keyword.declaration.hmf", "match": "\\b(namespace|struct|class|extends|storage|function|type|enum|scoreboard|entity|where|block)\\b" },
+    { "name": "string.quoted.double.hmf", "begin": "\"", "end": "\"", "patterns": [{ "name": "constant.character.escape.hmf", "match": "\\\\." }] },
+    { "name": "storage.type.hmf", "match": "\\b(byte|short|int|long|float|double|string|bool|compound|byte_array|int_array|long_array|any|resource|uuid|item_stack|selector)\\b" },
+    { "name": "constant.other.resource.hmf", "match": "[a-z0-9_.-]+:[a-z0-9_./-]+" }
+  ]
+}

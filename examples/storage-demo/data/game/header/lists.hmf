@@ -1,0 +1,10 @@
+namespace game;
+
+struct ListPlayer {
+    int hp;
+}
+
+storage game:roster {
+    ListPlayer[] players;
+    int[][] matrix;
+}

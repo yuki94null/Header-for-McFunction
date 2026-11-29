@@ -1,0 +1,28 @@
+namespace game;
+
+function game:damage {
+    int amount;
+    string target;
+}
+
+struct DamageArgs {
+    int amount;
+    string target;
+}
+
+struct InvalidDamageArgs {
+    string amount;
+}
+
+storage game:damage_queue {
+    DamageArgs args;
+    InvalidDamageArgs invalid;
+    int count;
+}
+
+storage game:damage_args : DamageArgs;
+
+function game:macro_demo {
+    int amount;
+    string target;
+}

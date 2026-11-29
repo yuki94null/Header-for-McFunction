@@ -1,0 +1,20 @@
+# Node.js dependencies and logs
+node_modules/
+npm-debug.log*
+
+# Packaged extension and integration test data
+*.vsix
+.vscode-test/
+
+# Local editor settings (keep the shared debug configuration)
+/.vscode/*
+!/.vscode/launch.json
+
+# Local environment files
+.env
+.env.*
+!.env.example
+
+# OS metadata
+.DS_Store
+Thumbs.db

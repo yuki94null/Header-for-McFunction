@@ -1,0 +1,105 @@
+const { entityKey, resource } = require('../core');
+const { argumentEnd } = require('./arguments');
+
+function parseSelector(selector) {
+    const match = /^@([aenprs])(?:\[([\s\S]*)\])?$/.exec(selector);
+    if (!match) return null;
+    const [, target, rawOptions = ''] = match;
+    const options = rawOptions.trim();
+    const entries = [];
+    let cursor = 0;
+    let limit;
+    while (cursor < options.length) {
+        const end = argumentEnd(options, cursor, /,/);
+        if (end == null) return null;
+        const option = /^\s*([a-z_]+)\s*=\s*(.*?)\s*$/.exec(options.slice(cursor, end));
+        if (!option) return null;
+        const [, key, value] = option;
+        if (key === 'limit') {
+            if (limit !== undefined || !/^\d+$/.test(value)) return null;
+            limit = Number(value);
+            if (limit < 1 || limit > 2147483647) return null;
+        } else if (key === 'type') {
+            const id = value.replace(/^!\s*/, '').replace(/^#/, '');
+            if (!resource.test(id.includes(':') ? id : 'minecraft:' + id)) return null;
+        } else if (!value && key !== 'tag' && key !== 'team') {
+            return null;
+        }
+        entries.push({ key, value });
+        cursor = end + 1;
+    }
+    return { target, entries, limit };
+}
+
+function entityDeclaration(selector, index, allowMany = false) {
+    const parsed = parseSelector(selector);
+    if (!parsed) return null;
+    const { target, entries, limit } = parsed;
+    const tags = new Set();
+    const excludedTags = new Set();
+    const excludedTypes = new Set();
+    let type;
+    for (const { key, value } of entries) {
+        if (key === 'type') {
+            const excluded = value.startsWith('!');
+            const id = excluded ? value.slice(1).trimStart() : value;
+            const normalized = id.includes(':') ? id : 'minecraft:' + id;
+            if (!excluded) {
+                if (type || !resource.test(normalized)) return null;
+                type = normalized;
+            } else {
+                excludedTypes.add(normalized);
+            }
+        } else if (key === 'tag') {
+            const positive = !value.startsWith('!');
+            const text = positive ? value : value.slice(1).trimStart();
+            const quoted = /^(["'])([\s\S]*)\1$/.exec(text);
+            const tag = quoted ? quoted[2].replace(/\\([\\"'])/g, '$1') : text;
+            if (tag) (positive ? tags : excludedTags).add(tag);
+        }
+    }
+    if (!allowMany && (limit ?? (target === 'a' || target === 'e' ? Infinity : 1)) !== 1) return null;
+    if (target === 'a' || target === 'p' || target === 'r') {
+        if (type && type !== 'minecraft:player') return null;
+        type = 'minecraft:player';
+    }
+    if (!type || excludedTypes.has(type) || [...tags].some(tag => excludedTags.has(tag))) return null;
+    const matches = [...tags].map(tag => index.entities.get(entityKey(type, tag))).filter(Boolean);
+    if (matches.length > 1) return null;
+    return matches[0] ?? index.entities.get(entityKey(type)) ?? null;
+}
+
+function executeContext(line, index) {
+    const prefix = /^\s*execute\s+/.exec(line);
+    if (!prefix) return null;
+    let cursor = prefix[0].length;
+    let declaration = null;
+    for (;;) {
+        const rest = line.slice(cursor);
+        const run = /^run\s+/.exec(rest);
+        if (run) return { declaration, commandStart: cursor + run[0].length };
+        const clause = /^(as|at|if\s+entity|unless\s+entity)\s+/.exec(rest);
+        if (!clause) return null;
+        const start = cursor + clause[0].length;
+        const end = argumentEnd(line, start);
+        if (end == null || end === start) return null;
+        const gap = /^\s+/.exec(line.slice(end));
+        if (!gap) return null;
+        const selector = line.slice(start, end);
+        const self = /^@s(?:\[|$)/.test(selector);
+        const operation = clause[1].split(/\s+/)[0];
+        if (operation === 'as' && !self) {
+            declaration = entityDeclaration(selector, index, true);
+        } else if ((operation === 'as' || operation === 'if') && self) {
+            const narrowed = entityDeclaration(selector, index, true);
+            if (narrowed) {
+                if (declaration && (declaration.name.text !== narrowed.name.text
+                    || (declaration.tag && narrowed.tag && declaration.tag !== narrowed.tag))) declaration = null;
+                else if (!declaration?.tag || narrowed.tag) declaration = narrowed;
+            }
+        }
+        cursor = end + gap[0].length;
+    }
+}
+
+module.exports = { parseSelector, entityDeclaration, executeContext };
