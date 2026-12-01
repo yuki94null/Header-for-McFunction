@@ -1,10 +1,47 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { buildIndex, parseHeader, typeReferences, availableTypeName } = require('../packages/core');
+const { buildIndex, parseHeader, completeHeader, typeReferences, availableTypeName } = require('../packages/core');
 const { complete, inspectLine, readSnbt, resourceFilesAt } = require('../packages/minecraft');
 const { inferStorage } = require('../packages/cli/infer');
 const { resourceCatalog, indexResource, inspectDocument } = require('../packages/project');
+
+test('completes header types in parser contexts and replaces the whole partial token', () => {
+    const index = buildIndex([
+        { uri: 'local', text: 'namespace game; struct Local {} type Alias = Local; enum Mode: int { On = 1 }' },
+        { uri: 'shared', text: 'namespace shared; class Player {} struct Broken extends Missing {}' }
+    ]);
+    function at(text) {
+        const offset = text.indexOf('^');
+        return completeHeader({ uri: 'current', text: text.replace('^', '') }, offset, index);
+    }
+    const labels = text => at(text).map(item => item.label);
+    assert.equal(at('nam^')[0].snippet, 'namespace ${1:game};\n\n$0');
+    assert.equal(at('namespace game;\nst^')[0].label, 'struct');
+    assert.ok(at('namespace game;\nst^')[0].snippet.includes('${1:State}'));
+    assert.equal(at('namespace game;\nst^ruct Existing {}')[0].snippet, undefined);
+    assert.deepEqual(labels('namespace game; struct Draft extends ^'), ['Local', 'shared:Player']);
+    assert.deepEqual(labels('namespace game; struct Local extends ^'), ['shared:Player']);
+    assert.deepEqual(labels('namespace game; storage game:state:^'), ['Local', 'Alias', 'shared:Player']);
+    assert.deepEqual(labels('namespace game; scoreboard score: ^'), ['int', 'bool', 'Mode']);
+    assert.deepEqual(labels('namespace game; enum Example: ^'), ['int', 'string']);
+    assert.deepEqual(labels('namespace game; struct Draft { resource<it^> target; }'), ['item']);
+    assert.ok(labels('namespace game; type Draft = (int | str^)[];').includes('string'));
+    assert.deepEqual(labels('namespace game; struct Draft { int field^; }'), []);
+    assert.deepEqual(labels('namespace game; struct Draft { // str^\n}'), []);
+    assert.deepEqual(labels('namespace game; struct Draft { /* str^ */ }'), []);
+    const text = 'namespace game; struct Draft { shared:Pla^yer target; }';
+    const [item] = at(text);
+    assert.equal(item.label, 'shared:Player');
+    assert.equal(text.replace('^', '').slice(item.start, item.end), 'shared:Player');
+});
+
+test('offers missing required macro arguments before optional ones', () => {
+    const index = buildIndex([{ uri: 'calls', text: 'namespace game; function game:draw { int? alpha; int x; int y; }' }]);
+    const input = 'return run function game:draw {x:1, ';
+    const items = complete(input, input.length, index);
+    assert.deepEqual(items.map(item => [item.label, item.sortText]), [['y', '0y'], ['alpha', '1alpha']]);
+});
 
 const player = {
     uri: 'file:///player.hmf',

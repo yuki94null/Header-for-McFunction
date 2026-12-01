@@ -1,6 +1,19 @@
 const { itemStack } = require('./item-stack');
 const primitives = new Set('byte short int long float double string bool compound byte_array int_array long_array any uuid resource item_stack selector'.split(' '));
-const resourceKinds = /^(item|block|entity_type|function|predicate)$/;
+const resourceCategories = ['item', 'block', 'entity_type', 'function', 'predicate'];
+const resourceKinds = new RegExp('^(?:' + resourceCategories.join('|') + ')$');
+const declarationSyntax = /^(struct|class|storage|function|type|enum|scoreboard|entity|block)$/;
+const declarationSnippets = {
+    struct: 'struct ${1:State} {\n\t$0\n}',
+    class: 'class ${1:State} {\n\t$0\n}',
+    storage: 'storage ${1:game:state} {\n\t$0\n}',
+    function: 'function ${1:game:run} {\n\t$0\n}',
+    type: 'type ${1:Alias} = ${2:int};$0',
+    enum: 'enum ${1:Mode}: int {\n\t${2:Default} = ${3:0}\n}$0',
+    scoreboard: 'scoreboard ${1:objective}: ${2:int};$0',
+    entity: 'entity ${1:minecraft:marker} {\n\t$0\n}',
+    block: 'block ${1:minecraft:chest} {\n\t$0\n}'
+};
 const reserved = new Set('namespace struct storage class extends type enum entity block scoreboard function'.split(' '));
 const identifier = /^[A-Za-z_][A-Za-z_0-9]*$/;
 const availableTypeName = name => typeof name === 'string' && identifier.test(name) && !primitives.has(name) && !reserved.has(name);
@@ -17,7 +30,7 @@ function diagnostic(code, token, message, severity = 1) {
     return { code, start: token.start, end: token.end, message, severity, source: 'HMF' };
 }
 
-function parseHeader(source) {
+function parseHeader(source, onExpected) {
     const tokens = [...source.text.matchAll(/\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:[^"\\\r\n]|\\.)*"|[A-Za-z0-9_./+-]+|[^\s]/g)]
         .filter(match => !match[0].startsWith('//') && !match[0].startsWith('/*'))
         .map(match => ({ text: match[0], start: match.index, end: match.index + match[0].length }));
@@ -25,7 +38,11 @@ function parseHeader(source) {
     const declarations = [];
     const diagnostics = [];
     let cursor = 0;
+    let namespace;
     const peek = () => tokens[cursor] || eof;
+    function offerAtEnd(kind, owner) {
+        if (peek() === eof) onExpected?.(kind, namespace, owner?.id);
+    }
     function expect(pattern, label) {
         const token = peek();
         if (typeof pattern === 'string' ? token.text !== pattern : !pattern.test(token.text)) {
@@ -44,17 +61,19 @@ function parseHeader(source) {
         }
         return first;
     }
-    function typeExpression() {
+    function typeExpression(kind = 'type') {
         function postfix() {
+            offerAtEnd(kind);
             let type;
             if (peek().text === '(') {
                 expect('(');
-                type = typeExpression();
+                type = typeExpression(kind);
                 expect(')');
             } else {
                 type = qualified(false);
                 if (type.text === 'resource' && peek().text === '<') {
                     expect('<');
+                    offerAtEnd('resource');
                     const category = expect(resourceKinds, 'resource category (item, block, entity_type, function or predicate)');
                     expect('>');
                     type = { ...type, category: category.text };
@@ -129,11 +148,12 @@ function parseHeader(source) {
         return result;
     }
     try {
+        offerAtEnd('namespace');
         expect('namespace');
-        const namespace = expect(/^[a-z0-9_.-]+$/, 'namespace').text;
+        namespace = expect(/^[a-z0-9_.-]+$/, 'namespace').text;
         expect(';');
         while (peek() !== eof) {
-            const keyword = expect(/^(struct|class|storage|function|type|enum|scoreboard|entity|block)$/, 'type or resource declaration');
+            const keyword = expect(declarationSyntax, 'type or resource declaration');
             const kind = keyword.text;
             const composite = kind === 'struct' || kind === 'class';
             const isType = composite || kind === 'type' || kind === 'enum';
@@ -155,11 +175,12 @@ function parseHeader(source) {
             declarations.push(declaration);
             if (composite && peek().text === 'extends') {
                 expect('extends');
+                offerAtEnd('parent', declaration);
                 declaration.parent = qualified(false);
             }
             if (kind === 'scoreboard') {
                 expect(':');
-                declaration.scoreType = typeExpression();
+                declaration.scoreType = typeExpression('scoreboard');
                 expect(';');
             } else if (kind === 'type') {
                 expect('=');
@@ -167,10 +188,12 @@ function parseHeader(source) {
                 expect(';');
             } else if (kind === 'enum') {
                 expect(':');
+                offerAtEnd('enumBase');
                 declaration.enumBase = expect(/^(string|int)$/, 'string or int');
                 declaration.members = enumMembers(declaration.enumBase);
             } else if (kind === 'storage' && peek().text === ':') {
                 expect(':');
+                offerAtEnd('storage');
                 declaration.type = qualified(false);
                 expect(';');
             } else {
@@ -180,11 +203,55 @@ function parseHeader(source) {
             declaration.end = tokens[cursor - 1].end;
             if (declaration.methods) declarations.push(...declaration.methods);
         }
+        offerAtEnd('declaration');
     } catch (error) {
         if (!error.code) throw error;
         diagnostics.push(error);
     }
     return { declarations, diagnostics };
+}
+
+function completeHeader(source, offset, index) {
+    const before = source.text.slice(0, offset);
+    for (const token of before.matchAll(/\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:[^"\\\r\n]|\\.)*(")?/g)) {
+        if (token.index + token[0].length !== offset) continue;
+        if (token[0].startsWith('//') || (token[0].startsWith('/*') && !token[0].endsWith('*/'))
+            || (token[0].startsWith('"') && !token[1])) return [];
+    }
+    const word = /[A-Za-z0-9_]*$/.exec(before)[0];
+    const qualified = /[A-Za-z0-9_.-]+:[A-Za-z0-9_]*$/.exec(before)?.[0];
+    for (const prefix of qualified ? [qualified, word] : [word]) {
+        const start = offset - prefix.length;
+        let context;
+        parseHeader({ ...source, text: before.slice(0, start) },
+            (kind, namespace, owner) => { context = { kind, namespace, owner }; });
+        if (!context) continue;
+        const { kind, namespace, owner } = context;
+        const suffix = (prefix.includes(':') || kind === 'resource' || kind === 'enumBase'
+            ? /^[A-Za-z0-9_]*/ : /^[A-Za-z0-9_]*(?::[A-Za-z0-9_]*)?/).exec(source.text.slice(offset))[0];
+        const end = offset + suffix.length;
+        if (kind === 'namespace' || kind === 'declaration') {
+            const snippets = kind === 'namespace' ? { namespace: 'namespace ${1:game};\n\n$0' } : declarationSnippets;
+            const remainder = source.text.slice(end).split(/\r\n|\r|\n/, 1)[0].trim();
+            return Object.entries(snippets).filter(([label]) => label.startsWith(prefix)).map(([label, snippet]) => ({
+                label, start, end, snippet: remainder ? undefined : snippet
+            }));
+        }
+        const builtins = kind === 'type' ? primitives : kind === 'resource' ? resourceCategories
+            : kind === 'enumBase' ? ['int', 'string'] : kind === 'scoreboard' ? ['int', 'bool'] : [];
+        const items = [...builtins].filter(label => label.startsWith(prefix)).map(label => ({ label, start, end }));
+        if (kind === 'resource' || kind === 'enumBase') return items;
+        for (const type of index?.types.values() ?? []) {
+            if (type.invalid || type.id === owner) continue;
+            if (kind === 'parent' && type.kind !== 'struct' && type.kind !== 'class') continue;
+            if (kind === 'storage' && (!type.resolved?.fields || type.resolved.optional)) continue;
+            if (kind === 'scoreboard' && (!type.resolved || !validScoreType(type.resolved))) continue;
+            const label = type.namespace === namespace && !prefix.includes(':') ? type.name.text : type.id;
+            if (label.startsWith(prefix)) items.push({ label, start, end, detail: type.id });
+        }
+        return items;
+    }
+    return [];
 }
 
 function buildIndex(headers, incomplete = false) {
@@ -386,4 +453,4 @@ function* typeReferences(declarations, index) {
     }
 }
 
-module.exports = { buildIndex, parseHeader, typeReferences, availableTypeName, diagnostic, identifier, resource, objective, entityKey };
+module.exports = { buildIndex, parseHeader, completeHeader, typeReferences, availableTypeName, diagnostic, identifier, resource, objective, entityKey };

@@ -40,6 +40,31 @@ async function run() {
         if (attempt === 29) assert.fail('The imported type has no definition link.');
         await new Promise(resolve => setTimeout(resolve, 100));
     }
+    const typePosition = importedType.translate(0, 'shared:Pl'.length);
+    const suggestions = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', consumer, typePosition);
+    const importedSuggestion = suggestions.items.find(item => item.label === 'shared:Player');
+    assert.ok(importedSuggestion, 'Imported HMF type is offered in the VS Code completion list.');
+    assert.equal(consumerDoc.getText(importedSuggestion.range), 'shared:Player');
+    const declarationPosition = consumerDoc.positionAt(consumerDoc.getText().length);
+    const declarations = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', consumer, declarationPosition);
+    const struct = declarations.items.find(item => item.label === 'struct');
+    assert.ok(struct?.insertText instanceof vscode.SnippetString);
+    assert.ok(struct.insertText.value.includes('${1:State}'));
+    const legend = await vscode.commands.executeCommand('vscode.provideDocumentSemanticTokensLegend', consumer);
+    const coloring = await vscode.commands.executeCommand('vscode.provideDocumentSemanticTokens', consumer);
+    assert.ok(legend && coloring?.data.length, 'VS Code receives HMF semantic tokens.');
+    const tokens = [];
+    let line = 0;
+    let character = 0;
+    for (let offset = 0; offset < coloring.data.length; offset += 5) {
+        const [deltaLine, deltaStart, length, type] = coloring.data.slice(offset, offset + 5);
+        line += deltaLine;
+        character = deltaLine ? deltaStart : character + deltaStart;
+        tokens.push([consumerDoc.lineAt(line).text.slice(character, character + length), legend.tokenTypes[type]]);
+    }
+    assert.deepEqual(tokens, [['shared:Player', 'struct'], ['player', 'property']]);
+    const functionLegend = await vscode.commands.executeCommand('vscode.provideDocumentSemanticTokensLegend', main);
+    assert.equal(functionLegend, undefined, 'HMF does not register a semantic color provider for .mcfunction.');
     const uses = await vscode.commands.executeCommand('vscode.executeReferenceProvider', shared, declaredType);
     assert.ok(uses.some(item => item.uri.fsPath.toLowerCase() === consumer.fsPath.toLowerCase()
         && item.range.start.isEqual(importedType)), JSON.stringify(uses));

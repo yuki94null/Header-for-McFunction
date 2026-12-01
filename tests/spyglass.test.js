@@ -29,6 +29,12 @@ async function run() {
         assert.ok(giveIssues.some(item => /spyglass/i.test(item.source || '')));
         assert.ok(giveIssues.every(item => item.source !== 'HMF'));
     });
+    await eventually(async () => {
+        const legend = await vscode.commands.executeCommand('vscode.provideDocumentSemanticTokensLegend', give);
+        const coloring = await vscode.commands.executeCommand('vscode.provideDocumentSemanticTokens', give);
+        assert.ok(legend?.tokenTypes.includes('resourceLocation'), 'Spyglass supplies the .mcfunction color legend.');
+        assert.ok(coloring?.data.length, 'Spyglass supplies .mcfunction semantic tokens.');
+    });
     const givePos = new vscode.Position(1, giveDoc.lineAt(1).text.indexOf('[damage') + 1);
     const vanilla = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', give, givePos, '[');
     assert.ok(vanilla?.items.some(item => String(typeof item.label === 'string' ? item.label : item.label.label).includes('damage')));

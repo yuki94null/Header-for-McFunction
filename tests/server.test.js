@@ -58,7 +58,7 @@ test('isolates nested datapacks and refreshes diagnostics after deletion', { tim
         const inferred = cliWithInput('{amount:5}', 'infer', 'game:arguments', '-');
         assert.equal(inferred.status, 0, inferred.stderr);
         assert.match(inferred.stdout, /storage game:arguments \{\n    int amount;/);
-        await connection.sendRequest('initialize', {
+        const initialized = await connection.sendRequest('initialize', {
             processId: process.pid, rootUri: uri(root), capabilities: { workspace: { workspaceFolders: true } },
             workspaceFolders: [{ uri: uri(root), name: 'test' }]
         });
@@ -156,8 +156,9 @@ test('isolates nested datapacks and refreshes diagnostics after deletion', { tim
         assert.equal(circular.status, 1, circular.stderr);
         assert.ok(JSON.parse(circular.stdout).diagnostics.some(item =>
             item.code === 'HMF5003' && item.message.includes('Circular')));
-        const drawingHeader = put('first/data/game/header/draw.hmf',
-            'namespace game; storage game:draw { int? x; int? y; } function game:draw { int x; int y; }');
+        const drawingHeaderSource = 'namespace game; struct Pair { int value; } type Alias = Pair; enum Mode: int { On = 1 } ' +
+            'storage game:draw { int? x; int? y; } function game:draw { int x; int y; }';
+        const drawingHeader = put('first/data/game/header/draw.hmf', drawingHeaderSource);
         const drawingSource = [
             'data modify storage game:draw x set value 1',
             'data modify storage game:draw y set value 2',
@@ -182,6 +183,25 @@ test('isolates nested datapacks and refreshes diagnostics after deletion', { tim
         assert.deepEqual(JSON.parse(checkedDrawing.stdout).diagnostics
             .filter(item => item.file === 'first/data/game/function/draw.mcfunction').map(item => [item.line, item.code]),
         expectedDrawingDiagnostics);
+        await connection.sendNotification('textDocument/didOpen', {
+            textDocument: { uri: uri(drawingHeader), version: 1, text: drawingHeaderSource, languageId: 'hmf' }
+        });
+        const document = { uri: uri(drawingHeader) };
+        const completion = await connection.sendRequest('textDocument/completion', {
+            textDocument: document, position: { line: 0, character: drawingHeaderSource.indexOf('= Pair') + 4 }
+        });
+        assert.deepEqual(completion.map(item => item.label), ['Pair']);
+        const semantic = await connection.sendRequest('textDocument/semanticTokens/full', { textDocument: document });
+        const { tokenTypes } = initialized.capabilities.semanticTokensProvider.legend;
+        const decoded = [];
+        let character = 0;
+        for (let offset = 0; offset < semantic.data.length; offset += 5) {
+            const [, delta, length, type, modifiers] = semantic.data.slice(offset, offset + 5);
+            character += delta;
+            decoded.push([drawingHeaderSource.slice(character, character + length), tokenTypes[type], modifiers]);
+        }
+        assert.deepEqual(decoded.filter(([name]) => ['Pair', 'value', 'On'].includes(name)),
+            [['Pair', 'struct', 1], ['value', 'property', 1], ['Pair', 'struct', 0], ['On', 'enumMember', 1]]);
         await connection.sendRequest('shutdown');
         await connection.sendNotification('exit');
     } finally {

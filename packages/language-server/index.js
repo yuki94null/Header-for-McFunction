@@ -1,9 +1,10 @@
 const { fileURLToPath, pathToFileURL } = require('node:url');
 const {
-    createConnection, ProposedFeatures, TextDocuments, TextDocumentSyncKind, SymbolKind, ResponseError, LSPErrorCodes
+    createConnection, ProposedFeatures, TextDocuments, TextDocumentSyncKind, SymbolKind, ResponseError, LSPErrorCodes,
+    SemanticTokensBuilder, InsertTextFormat
 } = require('vscode-languageserver/node');
 const { TextDocument } = require('vscode-languageserver-textdocument');
-const { buildIndex, parseHeader, typeReferences, availableTypeName, identifier } = require('../core');
+const { buildIndex, parseHeader, completeHeader, typeReferences, availableTypeName, identifier } = require('../core');
 const { inspectLine, complete, readSnbt, functionCall, resourceFilesAt } = require('../minecraft');
 const {
     read, relative, inside, scanPack, listPackFiles, headerFilter, workspacePacks, headerPacks,
@@ -190,8 +191,51 @@ function candidates(params) {
     return complete(line, position.character, pack.index, settings).map(item => ({
         label: item.label,
         detail: item.detail,
+        sortText: item.sortText,
         textEdit: { range: lineRange(position.line, item.start, item.end), newText: item.insertText ?? item.label }
     }));
+}
+function headerCandidates(params) {
+    const { uri } = params.textDocument;
+    const document = documents.get(uri);
+    if (!document) return [];
+    const source = { uri, text: document.getText() };
+    return completeHeader(source, document.offsetAt(params.position), packFor(uri)?.index).map(item => ({
+        label: item.label,
+        detail: item.detail,
+        insertTextFormat: item.snippet ? InsertTextFormat.Snippet : undefined,
+        textEdit: { range: offsetRange(document, item.start, item.end), newText: item.snippet ?? item.label }
+    }));
+}
+
+const semanticTypes = ['type', 'struct', 'class', 'enum', 'property', 'function', 'method', 'parameter', 'enumMember'];
+const semanticKinds = new Map([['type', 'type'], ['struct', 'struct'], ['class', 'class'], ['enum', 'enum'], ['function', 'function']]);
+function headerTokens(params) {
+    const { uri } = params.textDocument;
+    const document = documents.get(uri);
+    if (!document || !uri.endsWith('.hmf')) return { data: [] };
+    const { declarations } = parseHeader({ uri, text: document.getText() });
+    const tokens = [];
+    for (const declaration of declarations) {
+        const kind = declaration.owner ? 'method' : semanticKinds.get(declaration.kind);
+        if (kind) tokens.push({ token: declaration.name, kind, modifier: 1 });
+        for (const field of declaration.fields ?? []) {
+            tokens.push({ token: field.name, kind: declaration.kind === 'function' ? 'parameter' : 'property', modifier: 1 });
+        }
+        for (const member of declaration.members ?? []) tokens.push({ token: member.name, kind: 'enumMember', modifier: 1 });
+    }
+    const index = packFor(uri)?.index;
+    if (index) {
+        for (const { token, target } of typeReferences(declarations, index)) {
+            tokens.push({ token, kind: semanticKinds.get(target.kind), modifier: 0 });
+        }
+    }
+    const builder = new SemanticTokensBuilder();
+    for (const { token, kind, modifier } of tokens.sort((left, right) => left.token.start - right.token.start)) {
+        const { line, character } = document.positionAt(token.start);
+        builder.push(line, character, token.end - token.start, semanticTypes.indexOf(kind), modifier);
+    }
+    return builder.build();
 }
 function symbolAt(params) {
     const context = atPosition(params);
@@ -429,7 +473,12 @@ connection.onInitialize(params => {
     return { capabilities: {
         textDocumentSync: { openClose: true, change: TextDocumentSyncKind.Incremental, save: true },
         workspace: { workspaceFolders: { supported: true, changeNotifications: true } },
-        completionProvider: { triggerCharacters: ['.', '{', ',', '[', '('] },
+        completionProvider: { triggerCharacters: ['.', '{', ',', '[', '(', ':', '<', '|', '='] },
+        semanticTokensProvider: {
+            documentSelector: [{ scheme: 'file', pattern: '**/*.hmf' }],
+            legend: { tokenTypes: semanticTypes, tokenModifiers: ['declaration'] },
+            full: true
+        },
         hoverProvider: true,
         definitionProvider: true,
         referencesProvider: true,
@@ -456,7 +505,8 @@ documents.onDidClose(({ document }) => {
     if (document.uri.endsWith('.hmf')) scheduleRefresh();
     if (document.uri.endsWith('.mcfunction')) publish(document.uri, []);
 });
-connection.onCompletion(candidates);
+connection.onCompletion(params => params.textDocument.uri.endsWith('.hmf') ? headerCandidates(params) : candidates(params));
+connection.languages.semanticTokens.on(headerTokens);
 connection.onRequest('hmf/storageCompletion', candidates);
 connection.onHover(params => {
     const found = symbolAt(params);

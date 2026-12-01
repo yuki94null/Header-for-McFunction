@@ -4,9 +4,27 @@
   "patterns": [
     { "name": "comment.line.double-slash.hmf", "match": "//.*$" },
     { "name": "comment.block.hmf", "begin": "/\\*", "end": "\\*/" },
-    { "name": "keyword.declaration.hmf", "match": "\\b(namespace|struct|class|extends|storage|function|type|enum|scoreboard|entity|where|block)\\b" },
     { "name": "string.quoted.double.hmf", "begin": "\"", "end": "\"", "patterns": [{ "name": "constant.character.escape.hmf", "match": "\\\\." }] },
+    { "name": "constant.other.resource.hmf", "match": "[a-z0-9_.-]+:[a-z0-9_./-]+" },
+    {
+      "match": "\\b(struct|class|type|enum)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b",
+      "captures": {
+        "1": { "name": "keyword.declaration.hmf" },
+        "2": { "name": "entity.name.type.hmf" }
+      }
+    },
+    {
+      "match": "\\b(resource)(\\s*)(<)(\\s*)(item|block|entity_type|function|predicate)\\b",
+      "captures": {
+        "1": { "name": "storage.type.hmf" },
+        "3": { "name": "punctuation.definition.typeparameters.begin.hmf" },
+        "5": { "name": "support.type.resource.hmf" }
+      }
+    },
+    { "name": "keyword.declaration.hmf", "match": "\\b(namespace|struct|class|extends|storage|function|type|enum|scoreboard|entity|where|block)\\b" },
     { "name": "storage.type.hmf", "match": "\\b(byte|short|int|long|float|double|string|bool|compound|byte_array|int_array|long_array|any|resource|uuid|item_stack|selector)\\b" },
-    { "name": "constant.other.resource.hmf", "match": "[a-z0-9_.-]+:[a-z0-9_./-]+" }
+    { "name": "constant.numeric.integer.hmf", "match": "(?<![\\w.])[+-]?\\d+(?![\\w.])" },
+    { "name": "keyword.operator.type.hmf", "match": "[|?=]" },
+    { "name": "punctuation.separator.hmf", "match": "[,;:]" }
   ]
 }

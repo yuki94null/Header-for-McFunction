@@ -723,10 +723,12 @@ function completeFunction(line, cursor, ctx, index) {
         const name = field.name.text;
         const member = existing?.fields.get(name);
         return name.startsWith(partial) && !parsed.fields.has(name) && (!member || member.key.start === start);
-    }).map(field => ({
+    }).sort((a, b) => Number(Boolean(a.resolved.optional)) - Number(Boolean(b.resolved.optional)))
+        .map(field => ({
         label: field.name.text,
         detail: field.resolved.display ?? field.resolved.name,
         insertText: field.name.text + (hasColon ? '' : ':'),
+        sortText: (field.resolved.optional ? '1' : '0') + field.name.text,
         start,
         end
     }));
