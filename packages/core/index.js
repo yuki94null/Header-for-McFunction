@@ -19,7 +19,9 @@ const identifier = /^[A-Za-z_][A-Za-z_0-9]*$/;
 const availableTypeName = name => typeof name === 'string' && identifier.test(name) && !primitives.has(name) && !reserved.has(name);
 const resource = /^[a-z0-9_.-]+:[a-z0-9_./-]+$/;
 const objective = /^[A-Za-z0-9_.+-]+$/;
-const entityKey = (id, tag) => tag === undefined ? id : `${id} where tag = ${JSON.stringify(tag)}`;
+const entityKey = (id, tags = []) => tags.length
+    ? `${id} where ${[...tags].sort().map(tag => `tag = ${JSON.stringify(tag)}`).join(', ')}`
+    : id;
 
 function validScoreType(type) {
     return !type.optional && (type.name === 'int' || type.name === 'bool' || type.enumBase === 'int'
@@ -121,12 +123,30 @@ function parseHeader(source, onExpected) {
         if (!result.length) throw diagnostic('HMF1001', base, 'Enum must declare at least one value.');
         return result;
     }
+    function entityTags() {
+        const tags = [];
+        if (peek().text !== 'where') return tags;
+        expect('where');
+        do {
+            if (tags.length) expect(',');
+            expect('tag');
+            expect('=');
+            const literal = expect(/^"/, 'quoted entity tag');
+            let tag;
+            try { tag = JSON.parse(literal.text); }
+            catch { throw diagnostic('HMF1001', literal, 'Invalid quoted entity tag.'); }
+            if (!tag) throw diagnostic('HMF1001', literal, 'Entity tag must not be empty.');
+            if (tags.includes(tag)) throw diagnostic('HMF2002', literal, 'Duplicate entity tag.');
+            tags.push(tag);
+        } while (peek().text === ',');
+        return tags;
+    }
     function fields(owner) {
         expect('{');
         const result = [];
         while (peek().text !== '}') {
             const start = peek().start;
-            if (owner?.kind === 'class' && peek().text === 'function') {
+            if (owner?.methods && peek().text === 'function') {
                 expect('function');
                 const name = expect(identifier, 'method name');
                 expect('=');
@@ -161,16 +181,15 @@ function parseHeader(source, onExpected) {
                 : kind === 'scoreboard' ? expect(objective, 'scoreboard objective') : qualified(true);
             const id = isType ? namespace + ':' + name.text : name.text;
             const declaration = { kind, name, id, namespace, uri: source.uri, start: keyword.start };
-            if (kind === 'class') declaration.methods = [];
-            if (kind === 'entity' && peek().text === 'where') {
-                expect('where');
-                expect('tag');
-                expect('=');
-                const literal = expect(/^"/, 'quoted entity tag');
-                try { declaration.tag = JSON.parse(literal.text); }
-                catch { throw diagnostic('HMF1001', literal, 'Invalid quoted entity tag.'); }
-                if (!declaration.tag) throw diagnostic('HMF1001', literal, 'Entity tag must not be empty.');
-                declaration.id = entityKey(id, declaration.tag);
+            if (kind === 'class' || kind === 'entity') declaration.methods = [];
+            if (kind === 'entity') {
+                declaration.tags = entityTags();
+                declaration.id = entityKey(id, declaration.tags);
+                if (peek().text === 'extends') {
+                    expect('extends');
+                    declaration.entityParent = qualified(true);
+                    declaration.entityParentTags = entityTags();
+                }
             }
             declarations.push(declaration);
             if (composite && peek().text === 'extends') {
@@ -317,14 +336,24 @@ function buildIndex(headers, incomplete = false) {
         return target;
     }
     function validateInheritance(declaration) {
-        if (declaration.invalid || !declaration.parent || declaration.inheritanceChecked) return;
+        if (declaration.invalid || !(declaration.parent || declaration.entityParent) || declaration.inheritanceChecked) return;
         declaration.inheritanceChecking = true;
-        const parent = namedType(declaration.parent, declaration);
+        const entityParent = declaration.entityParent;
+        const token = entityParent ?? declaration.parent;
+        const parentId = entityParent && entityKey(token.text, declaration.entityParentTags);
+        const parent = entityParent ? entities.get(parentId) : namedType(token, declaration);
+        if (entityParent && !parent && !incomplete) {
+            report(declaration.uri, diagnostic('HMF2001', token, `Unknown entity declaration: ${parentId}.`));
+        }
         declaration.base = parent;
         if (parent?.inheritanceChecking) {
-            report(declaration.uri, diagnostic('HMF2003', declaration.parent, `Circular inheritance: ${parent.id}.`));
+            report(declaration.uri, diagnostic('HMF2003', token, `Circular inheritance: ${parent.id}.`));
             declaration.invalid = true;
-        } else if (parent && (parent.kind === 'class' || parent.kind === 'struct')) {
+        } else if (entityParent && parent && (parent.name.text !== declaration.name.text
+            || parent.tags.some(tag => !declaration.tags.includes(tag)))) {
+            report(declaration.uri, diagnostic('HMF2001', token, 'Entity parent must have the same Minecraft type and a subset of the child tags.'));
+            declaration.invalid = true;
+        } else if (parent && (parent.kind === 'entity' || parent.kind === 'class' || parent.kind === 'struct')) {
             validateInheritance(parent);
             declaration.invalid = parent.invalid;
         } else {
@@ -369,6 +398,7 @@ function buildIndex(headers, incomplete = false) {
         return { name: alternatives.map(item => item.display ?? item.name).join(' | '), alternatives };
     }
     function visit(declaration) {
+        if (declaration.owner?.kind === 'entity') visit(declaration.owner);
         if (declaration.owner?.invalid) declaration.invalid = true;
         if (declaration.invalid) return null;
         if (declaration.resolved) return declaration.resolved;
@@ -405,7 +435,8 @@ function buildIndex(headers, incomplete = false) {
                 declaration.invalid = true;
             }
         } else {
-            const base = declaration.base ? resolve(declaration.parent, declaration, true) : null;
+            const base = declaration.entityParent ? declaration.base && visit(declaration.base)
+                : declaration.base ? resolve(declaration.parent, declaration, true) : null;
             if (declaration.base && !base) declaration.invalid = true;
             const fields = new Map(base?.fields);
             for (const field of declaration.fields) {
@@ -423,7 +454,7 @@ function buildIndex(headers, incomplete = false) {
         declaration.resolving = false;
         return declaration.invalid ? null : declaration.resolved;
     }
-    for (const declaration of types.values()) validateInheritance(declaration);
+    for (const declaration of [...types.values(), ...entities.values()]) validateInheritance(declaration);
     for (const declaration of [...types.values(), ...storage.values(), ...functions.values(), ...scoreboard.values(), ...entities.values(), ...blocks.values()]) {
         visit(declaration);
     }

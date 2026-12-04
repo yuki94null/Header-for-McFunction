@@ -2,7 +2,7 @@
   "name": "header-for-mcfunction",
   "displayName": "HMF - Datapack Type Checker",
   "description": "Storage type checking and editor support for Minecraft Java Datapacks",
-  "version": "0.34.0",
+  "version": "0.35.0",
   "publisher": "yuki94null",
   "license": "MIT",
   "repository": {

@@ -324,11 +324,33 @@ entity minecraft:marker where tag = "game.player" {
 data get entity @e[type=marker,tag=game.player,limit=1] data.hp
 ```
 
-セレクタから型を確定できる範囲で解析する。
+セレクターの具体的な Minecraft エンティティ型と、明示された正の `tag` 条件から宣言を選ぶ。`where` に複数のタグを書くと、すべてが必須になる。タグの順序は宣言の識別に影響しない。一致した宣言のうち、ほかの候補の必須タグをすべて含む宣言を選ぶ。そのような宣言がなければ型は確定しない。タグの条件がない宣言は、同じ Minecraft 型の候補になる。
 
-v0.10 は単体を選ぶセレクターでの `data get entity` と `data modify entity` を検査する。`@e` では具体的な `type` と `limit=1` から型を決める。明示された正の `tag` 条件に合う型宣言が一つあれば、その宣言全体を使う。合うタグ付き宣言がなければタグ条件のない宣言を使い、複数合う場合は型を確定しない。パスの補完・ホバー・定義ジャンプと、型が分かる範囲での警告・エラーに対応する。
+```cpp
+struct HealingData {
+    int uses;
+}
+entity minecraft:marker where tag = "game.usable" {
+    uuid UUID;
+    function use = game:item/use {
+        int amount;
+    };
+}
+entity minecraft:marker where tag = "game.usable", tag = "game.healing"
+    extends minecraft:marker where tag = "game.usable" {
+    HealingData data;
+}
+```
 
-v0.12 は `execute as <selector> [at @s] run data get entity @s …` と、同じ形式の `data modify entity @s` を検査する。セレクターが複数の Entity を選ぶ場合も、各実行の主体に同じ宣言を適用できるなら検査する。 `as` による型の確定ができない場合や、実行主体を変更する別の節が続く場合は、この推論を適用しない。型タグの展開と関数をまたぐ推論は今後の対応とする。
+`extends` の後には、親宣言の Minecraft 型とタグ条件を指定する。親は同じ Minecraft 型で、親の必須タグは子にもすべて書く。子は祖先のフィールドを引き継ぐ。継承したフィールドの再宣言は HMF2002、親が見つからない場合や親の型・タグ条件が合わない場合は HMF2001、循環は HMF2003 とする。
+
+メソッドは宣言元の関数 ID で呼び出す。子を実行主体にして親の関数を呼べる。メソッド宣言は関数の引数型を定め、関数本体では宣言元のエンティティ型を `@s` の初期型として使う。呼び出し側で異なる Minecraft 型が確定していれば HMF3001 を出す。タグ条件は関数の利用契約であり、実行時に自動で追加されることはない。
+
+```mcfunction
+execute as @e[type=marker,tag=game.usable,tag=game.healing] run function game:item/use {amount:1}
+```
+
+`data get entity` と `data modify entity` は、単体を選ぶターゲットの型を検査する。`execute as` のセレクターは複数体でも各主体に同じ型を適用できる場合があり、後続の `data get entity @s` と `data modify entity @s` を検査する。実行主体を変更する節では、変更先のセレクターから型を決め直す。
 
 ### 6.3 Block Entity
 
@@ -483,11 +505,14 @@ BaseType = TypeName | TypeName "<" TypeName ">" | "(" Type ")" ;
 TypeAlias = "type" Identifier "=" Type ";" ;
 Storage = "storage" ResourceLocation ( "{" { Field } "}" | ":" Type ";" ) ;
 Function = "function" ResourceLocation "{" { Field } "}" ;
+Entity = "entity" EntityTarget [ "extends" EntityTarget ] "{" { Field | Method } "}" ;
+EntityTarget = ResourceLocation [ "where" EntityTag { "," EntityTag } ] ;
+EntityTag = "tag" "=" StringLiteral ;
 Scoreboard = "scoreboard" ObjectiveName ":" Type ";" ;
 Method = "function" Identifier "=" ResourceLocation [ "{" { Field } "}" ] ";" ;
 ```
 
-Enum、Entity、Block、字句解析、コメントなどの詳細文法は未定義。
+Enum、Block、字句解析、コメントなどの詳細文法は未定義。
 
 ## 11. 実装設計
 

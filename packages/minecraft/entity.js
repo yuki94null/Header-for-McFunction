@@ -1,4 +1,4 @@
-const { entityKey, resource } = require('../core');
+const { resource } = require('../core');
 const { argumentEnd } = require('./arguments');
 
 function parseSelector(selector) {
@@ -31,11 +31,11 @@ function parseSelector(selector) {
     return { target, entries, limit };
 }
 
-function entityDeclaration(selector, index, allowMany = false) {
+function entityDeclaration(selector, index, allowMany = false, receiver) {
     const parsed = parseSelector(selector);
     if (!parsed) return null;
     const { target, entries, limit } = parsed;
-    const tags = new Set();
+    const tags = new Set(target === 's' ? receiver?.tags : undefined);
     const excludedTags = new Set();
     const excludedTypes = new Set();
     let type;
@@ -63,17 +63,23 @@ function entityDeclaration(selector, index, allowMany = false) {
         if (type && type !== 'minecraft:player') return null;
         type = 'minecraft:player';
     }
+    if (target === 's' && receiver) {
+        if (type && type !== receiver.name.text) return null;
+        type = receiver.name.text;
+    }
     if (!type || excludedTypes.has(type) || [...tags].some(tag => excludedTags.has(tag))) return null;
-    const matches = [...tags].map(tag => index.entities.get(entityKey(type, tag))).filter(Boolean);
-    if (matches.length > 1) return null;
-    return matches[0] ?? index.entities.get(entityKey(type)) ?? null;
+    const matches = [...index.entities.values()].filter(declaration =>
+        declaration.name.text === type && declaration.tags.every(tag => tags.has(tag)));
+    const mostSpecific = matches.find(candidate =>
+        matches.every(other => other === candidate || other.tags.every(tag => candidate.tags.includes(tag))));
+    return mostSpecific ?? null;
 }
 
-function executeContext(line, index) {
+function executeContext(line, index, receiver = null) {
     const prefix = /^\s*execute\s+/.exec(line);
     if (!prefix) return null;
     let cursor = prefix[0].length;
-    let declaration = null;
+    let declaration = receiver;
     const storageGuards = [];
     const storageWrites = [];
     for (;;) {
@@ -114,12 +120,7 @@ function executeContext(line, index) {
         if (operation === 'as' && !self) {
             declaration = entityDeclaration(selector, index, true);
         } else if ((operation === 'as' || operation === 'if') && self) {
-            const narrowed = entityDeclaration(selector, index, true);
-            if (narrowed) {
-                if (declaration && (declaration.name.text !== narrowed.name.text
-                    || (declaration.tag && narrowed.tag && declaration.tag !== narrowed.tag))) declaration = null;
-                else if (!declaration?.tag || narrowed.tag) declaration = narrowed;
-            }
+            declaration = entityDeclaration(selector, index, true, declaration);
         }
         cursor = end + gap[0].length;
     }

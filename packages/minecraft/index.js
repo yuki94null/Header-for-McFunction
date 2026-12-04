@@ -128,7 +128,7 @@ function storageContext(line, start, afterId = start + /^\S*/.exec(line.slice(st
     return { id: { text: id, start, end: afterId }, path, pathStart, pathEnd };
 }
 
-function entityContext(line, index, execution) {
+function entityContext(line, index, execution, receiver) {
     const commandStart = execution?.commandStart ?? 0;
     const prefix = /^\s*data\s+(modify|get)\s+entity\s+/.exec(line.slice(commandStart));
     if (!prefix) return null;
@@ -136,13 +136,14 @@ function entityContext(line, index, execution) {
     const end = argumentEnd(line, start);
     if (end == null || end === start) return null;
     const selector = line.slice(start, end);
-    const declaration = execution && selector === '@s' ? execution.declaration
+    const declaration = /^@s(?:\[|$)/.test(selector)
+        ? entityDeclaration(selector, index, false, execution ? execution.declaration : receiver)
         : !execution ? entityDeclaration(selector, index) : null;
     return declaration ? { ...storageContext(line, start, end), declaration, read: prefix[1] === 'get' } : null;
 }
 
-function typedDataContext(line, index, execution) {
-    const entity = entityContext(line, index, execution);
+function typedDataContext(line, index, execution, receiver) {
+    const entity = entityContext(line, index, execution, receiver);
     if (entity) return entity;
     const block = blockContext(line, index);
     return block ? {
@@ -498,7 +499,7 @@ function storageCopySource(line, destination) {
     return prefix ? { ...storageContext(line, destination.pathEnd + prefix[0].length), operation: prefix[1] } : null;
 }
 
-function inspectFunction(line, ctx, index, config, guards) {
+function inspectFunction(line, ctx, index, config, guards, receiver) {
     const result = { diagnostics: [], symbols: [] };
     const declaration = resource.test(ctx.id) && index.functions.get(ctx.id);
     if (!declaration || declaration.invalid) return result;
@@ -510,6 +511,11 @@ function inspectFunction(line, ctx, index, config, guards) {
         const severity = code === 'HMF5001' ? resourceSeverity(config)
             : code === 'HMF3002' ? severities[config.unknownMacroArgument] ?? 2 : 1;
         if (severity) result.diagnostics.push(diagnostic(macroCodes[code] ?? code, token, message, severity));
+    }
+    if (mode !== 'off' && declaration.owner?.kind === 'entity' && receiver
+        && declaration.owner.name.text !== receiver.name.text) {
+        result.diagnostics.push(diagnostic('HMF3001', ctx.token,
+            `Expected executor ${declaration.owner.name.text}, got ${receiver.name.text}.`));
     }
     const storage = functionStorage(line, ctx.argumentsStart);
     if (storage) {
@@ -530,9 +536,15 @@ function inspectFunction(line, ctx, index, config, guards) {
     return result;
 }
 
+function methodReceiver(index, config) {
+    const method = index.functions.get(config.functionId);
+    return method && !method.invalid && method.owner?.kind === 'entity' ? method.owner : null;
+}
+
 function inspectLine(line, index, config = {}) {
-    const execution = executeContext(line, index);
-    const result = inspectCommand(line, index, config, execution);
+    const receiver = methodReceiver(index, config);
+    const execution = executeContext(line, index, receiver);
+    const result = inspectCommand(line, index, config, execution, receiver);
     for (const output of execution?.storageWrites ?? []) {
         const declaration = index.storage.get(output.id);
         const path = pathTokens(output.path, output.pathStart);
@@ -546,7 +558,7 @@ function inspectLine(line, index, config = {}) {
     return result;
 }
 
-function inspectCommand(line, index, config, execution) {
+function inspectCommand(line, index, config, execution, receiver) {
     if (/^\s*\$/.test(line)) {
         const result = { diagnostics: [], symbols: [] };
         const declaration = index.functions.get(config.functionId);
@@ -590,9 +602,9 @@ function inspectCommand(line, index, config, execution) {
     const score = scoreboardContext(line);
     if (score) return inspectScoreboard(line, score, index, config);
     const call = functionCall(line, index, execution);
-    if (call) return inspectFunction(line, call, index, config, execution?.storageGuards ?? []);
+    if (call) return inspectFunction(line, call, index, config, execution?.storageGuards ?? [], execution ? execution.declaration : receiver);
     const result = { diagnostics: [], symbols: [] };
-    const typed = typedDataContext(line, index, execution);
+    const typed = typedDataContext(line, index, execution, receiver);
     const ctx = typed ?? context(line, execution?.commandStart);
     if (!ctx || (!typed && !resource.test(ctx.id.text))) return result;
     const declaration = typed?.declaration ?? index.storage.get(ctx.id.text);
@@ -751,10 +763,11 @@ function complete(line, cursor, index, config = {}) {
     if (give) return giveCompletion(line, cursor, give, itemComponents.fields);
     const score = scoreboardContext(line);
     if (score) return completeScoreboard(line, cursor, score, index);
-    const execution = executeContext(line, index);
+    const receiver = methodReceiver(index, config);
+    const execution = executeContext(line, index, receiver);
     const call = functionCall(line, index, execution);
     if (call) return completeFunction(line, cursor, call, index);
-    const typed = typedDataContext(line, index, execution);
+    const typed = typedDataContext(line, index, execution, receiver);
     if (typed) return completeDataPath(line, cursor, typed, typed.declaration, !typed.read, index.resources);
     const ctx = context(line, execution?.commandStart);
     const source = ctx && storageCopySource(line, ctx);
@@ -824,9 +837,10 @@ function completeDataPath(line, cursor, ctx, declaration, completeValues, catalo
     return [];
 }
 
-function resourceFilesAt(line, cursor, index) {
+function resourceFilesAt(line, cursor, index, config = {}) {
     if (!index.resources) return [];
-    const execution = executeContext(line, index);
+    const receiver = methodReceiver(index, config);
+    const execution = executeContext(line, index, receiver);
     const call = functionCall(line, index, execution);
     let type;
     let value;
@@ -836,7 +850,7 @@ function resourceFilesAt(line, cursor, index) {
         type = declaration.resolved;
         value = readSnbt(line, call.argumentsStart);
     } else {
-        const typed = typedDataContext(line, index, execution);
+        const typed = typedDataContext(line, index, execution, receiver);
         const ctx = typed ?? context(line);
         if (!ctx || typed?.read || ctx.pathEnd == null) return [];
         const declaration = typed?.declaration ?? index.storage.get(ctx.id.text);

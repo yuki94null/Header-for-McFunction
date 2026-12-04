@@ -528,7 +528,7 @@ connection.onDefinition(params => {
     if (declaration) return declaration;
     const source = atPosition(params);
     if (!source) return null;
-    return resourceFilesAt(source.line, source.position.character, source.pack.index)
+    return resourceFilesAt(source.line, source.position.character, source.pack.index, source.settings)
         .map(file => ({ uri: toUri(file), range: lineRange(0, 0, 0) }));
 });
 connection.onReferences(references);

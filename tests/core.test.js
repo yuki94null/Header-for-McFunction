@@ -443,6 +443,48 @@ test('selects one entity declaration using explicit type and positive tags', () 
     assert.deepEqual(complete(line, line.length, index).map(item => item.label), ['hp']);
 });
 
+test('selects the most specific entity tag set and inherits fields and method signatures', () => {
+    const index = buildIndex([{ uri: 'items', text: `namespace game;
+        entity minecraft:marker where tag = "usable" {
+            string id;
+            function use = game:use { int amount; };
+        }
+        entity minecraft:marker where tag = "healing", tag = "usable"
+            extends minecraft:marker where tag = "usable" {
+            int uses;
+            function heal = game:heal;
+        }
+        entity minecraft:marker where tag = "rare" { int rarity; }
+        entity minecraft:armor_stand { string CustomName; }` }]);
+    assert.equal(index.diagnostics.size, 0);
+    const one = '@e[type=marker,tag=usable,tag=healing,limit=1]';
+    const inspect = (line, functionId) => inspectLine(line, index, { functionId });
+    assert.equal(inspect('data get entity ' + one + ' id').symbols.at(-1).declaration.name.text, 'id');
+    assert.deepEqual(codes(inspect('data get entity ' + one + ' missing')), ['HMF3002']);
+    assert.deepEqual(codes(inspect('data get entity ' + one.replace('limit=1', 'tag=rare,limit=1') + ' missing')), []);
+    assert.deepEqual(codes(inspect('data get entity ' + one.replace('tag=healing', 'tag=!healing') + ' uses')), ['HMF3002']);
+    assert.deepEqual(codes(inspect('execute as ' + one + ' run function game:use {amount:"one"}')), ['HMF4002']);
+    assert.deepEqual(codes(inspect('execute as @e[type=armor_stand] run function game:heal')), ['HMF3001']);
+    assert.deepEqual(codes(inspect('data modify entity @s uses set value "full"', 'game:heal')), ['HMF3001']);
+    assert.deepEqual(codes(inspect('execute at @s run data get entity @s missing', 'game:heal')), ['HMF3002']);
+    assert.deepEqual(codes(inspect('execute as @e[tag=other] run data get entity @s missing', 'game:heal')), []);
+    const guarded = 'execute if entity @s[tag=healing] run data get entity @s ';
+    assert.ok(complete(guarded, guarded.length, index, { functionId: 'game:use' }).some(item => item.label === 'uses'));
+});
+
+test('reports invalid entity inheritance and duplicate tag sets', () => {
+    const diagnostics = text => codes({ diagnostics: buildIndex([{ uri: 'items', text: 'namespace game; ' + text }])
+        .diagnostics.get('items') });
+    assert.deepEqual(diagnostics('entity minecraft:marker extends minecraft:marker {}'), ['HMF2003']);
+    assert.deepEqual(diagnostics('entity minecraft:marker extends minecraft:marker where tag = "missing" {}'), ['HMF2001']);
+    assert.deepEqual(diagnostics(`entity minecraft:marker where tag = "base" {}
+        entity minecraft:marker where tag = "other" extends minecraft:marker where tag = "base" {}`), ['HMF2001']);
+    assert.deepEqual(diagnostics(`entity minecraft:marker { int count; }
+        entity minecraft:marker where tag = "child" extends minecraft:marker { string count; }`), ['HMF2002']);
+    assert.deepEqual(diagnostics(`entity minecraft:marker where tag = "a", tag = "b" {}
+        entity minecraft:marker where tag = "b", tag = "a" {}`), ['HMF2002', 'HMF2002']);
+});
+
 test('uses a block declaration only when the guard proves the same coordinates', () => {
     const index = buildIndex([{ uri: 'blocks', text: `namespace game;
         block minecraft:chest { string? CustomName; compound[] Items; }` }]);
