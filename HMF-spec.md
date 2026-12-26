@@ -2,7 +2,7 @@
 
 Datapack 向け静的型定義拡張の言語仕様と設計。導入方法は [README.md](README.md) を参照。第 16.4 節には v0.2 の MVP 設計を記録している。
 
-> **v0.36.0 構文改定**: フィールド宣言を `name: Type;`（TS/Rust 寄り）に統一しました（破壊的変更）。加えて、論理名付き `entity` 宣言・継承（`entity Name : minecraft:marker [tag="..."]` / `entity Child extends Name [tag="..."]`）、`///` doc コメントの保持とホバー表示、簡易エラー回復、`namespace` のディレクトリ推論（省略可）、同一 `namespace` 内 ID の省略、トップレベル `function id;` の `{}` 省略、`enum` 値省略時の自動割当、匿名インライン `struct` に対応しています。
+> **v0.36.0〜v0.37.0 更新**: フィールド宣言を `name: Type;`（TS/Rust 寄り）に統一しました（破壊的変更）。論理名付き `entity` 宣言・継承、`///` doc コメント（`@deprecated` 含む）と継承展開済みホバー、簡易エラー回復、`namespace` パス推論、同一 `namespace` 内 ID 省略、`function id;` の `{}` 省略、関数タグ契約（`function #ns:event`）、`enum` 値省略時の自動割当、匿名インライン `struct`、`item_stack<T>`（`minecraft:custom_data` 型付け）、Inlay Hints、CodeLens、Signature Help、Quick Fix、Workspace Symbol、フィールド名 F2 リネーム、CLI（`--format sarif` / `init` / `docs` / `deps` / `infer-functions`）に対応しています。
 
 ## 1. 概要
 

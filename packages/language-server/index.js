@@ -1,7 +1,7 @@
 const { fileURLToPath, pathToFileURL } = require('node:url');
 const {
     createConnection, ProposedFeatures, TextDocuments, TextDocumentSyncKind, SymbolKind, ResponseError, LSPErrorCodes,
-    SemanticTokensBuilder, InsertTextFormat, CodeActionKind
+    SemanticTokensBuilder, InsertTextFormat, CodeActionKind, InlayHintKind, DiagnosticTag
 } = require('vscode-languageserver/node');
 const { TextDocument } = require('vscode-languageserver-textdocument');
 const { buildIndex, parseHeader, completeHeader, typeReferences, availableTypeName, identifier } = require('../core');
@@ -148,8 +148,29 @@ function packFor(uri) {
 }
 function validate(document) {
     const pack = packFor(document.uri);
-    const diagnostics = pack ? inspectDocument(pack, fileURLToPath(document.uri), document.getText()).map(({ line, ...item }) =>
-        wireDiagnostic(item, (start, end) => lineRange(line, start, end))) : [];
+    if (!pack) {
+        publish(document.uri, [], document);
+        return;
+    }
+    const file = fileURLToPath(document.uri);
+    const text = document.getText();
+    const diagnostics = inspectDocument(pack, file, text).map(({ line, ...item }) =>
+        wireDiagnostic(item, (start, end) => lineRange(line, start, end)));
+    const settings = { ...documentSettings(pack, file), mode: 'off' };
+    text.split(/\r\n|\r|\n/).forEach((line, number) => {
+        for (const sym of inspectLine(line, pack.index, settings).symbols) {
+            const doc = sym.declaration?.doc;
+            if (!doc || !/@deprecated\b/.test(doc)) continue;
+            const note = /@deprecated[ \t]+([^\r\n]+)/.exec(doc)?.[1]?.trim();
+            diagnostics.push({
+                source: 'HMF',
+                severity: 4,
+                tags: [DiagnosticTag.Deprecated],
+                message: note ? `Deprecated: ${note}` : `${sym.token.text} is deprecated.`,
+                range: lineRange(number, sym.token.start, sym.token.end)
+            });
+        }
+    });
     publish(document.uri, diagnostics, document);
 }
 function atPosition(params) {
@@ -609,6 +630,87 @@ function codeActions(params) {
     return actions;
 }
 
+function inlayHints(params) {
+    const uri = params.textDocument.uri;
+    if (!uri.endsWith('.mcfunction')) return [];
+    const document = documents.get(uri);
+    const pack = packFor(uri);
+    if (!document || !pack) return [];
+    const hints = [];
+    const settings = { ...documentSettings(pack, fileURLToPath(uri)), mode: 'off' };
+    const startLine = Math.max(0, params.range.start.line);
+    const endLine = Math.min(document.lineCount - 1, params.range.end.line);
+    for (let lineNum = startLine; lineNum <= endLine; lineNum++) {
+        const line = document.getText({
+            start: { line: lineNum, character: 0 },
+            end: { line: lineNum + 1, character: 0 }
+        }).replace(/[\r\n]+$/, '');
+        if (/^\s*(?:#|$)/.test(line)) continue;
+        const { symbols } = inspectLine(line, pack.index, settings);
+        const call = functionCall(line, pack.index);
+        if (call) {
+            const fn = pack.index.functions.get(call.id);
+            if (fn && !fn.invalid && fn.owner?.kind === 'entity') {
+                hints.push({
+                    position: { line: lineNum, character: call.token.end },
+                    label: ` (${fn.owner.entityAlias ?? fn.owner.name.text})`,
+                    kind: InlayHintKind.Type,
+                    paddingLeft: false
+                });
+            }
+            continue;
+        }
+        const last = symbols.at(-1);
+        if (last?.type && last.declaration?.kind !== 'storage') {
+            const label = last.type.display ?? last.type.name;
+            if (label && label !== 'any' && label !== 'unknown') {
+                hints.push({
+                    position: { line: lineNum, character: last.token.end },
+                    label: `: ${label}`,
+                    kind: InlayHintKind.Type
+                });
+            }
+        }
+    }
+    return hints;
+}
+
+function codeLenses(params) {
+    const uri = params.textDocument.uri;
+    if (!uri.endsWith('.hmf')) return [];
+    const document = documents.get(uri);
+    const pack = packFor(uri);
+    if (!document || !pack) return [];
+    const { declarations } = parseHeaderCached(uri, document.getText());
+    const refCounts = new Map();
+    const eligible = [...packs.values()].filter(candidate => sourceHeader(candidate, uri));
+    for (const candidate of eligible) {
+        for (const headerUri of candidate.localHeaders) {
+            const doc = candidate.sourceDocuments.get(headerUri);
+            const parsed = parseHeaderCached(headerUri, doc.getText());
+            for (const ref of typeReferences(parsed.declarations, candidate.index)) {
+                refCounts.set(ref.target.id, (refCounts.get(ref.target.id) ?? 0) + 1);
+            }
+        }
+    }
+    const lenses = [];
+    for (const decl of declarations) {
+        if (!decl.complete || decl.owner) continue;
+        const pos = document.positionAt(decl.start);
+        const range = { start: pos, end: pos };
+        const parts = [];
+        if (namedTypeKinds.has(decl.kind)) {
+            const count = refCounts.get(decl.id) ?? 0;
+            parts.push(`${count} type ref${count === 1 ? '' : 's'}`);
+        }
+        if (decl.methods?.length) parts.push(`${decl.methods.length} method${decl.methods.length === 1 ? '' : 's'}`);
+        if (parts.length) {
+            lenses.push({ range, command: { title: parts.join(' · '), command: '' } });
+        }
+    }
+    return lenses;
+}
+
 connection.onInitialize(params => {
     const folders = params.workspaceFolders ?? (params.rootUri ? [{ uri: params.rootUri }] : []);
     roots = folders.filter(folder => folder.uri.startsWith('file:')).map(folder => fileURLToPath(folder.uri));
@@ -617,6 +719,8 @@ connection.onInitialize(params => {
         workspace: { workspaceFolders: { supported: true, changeNotifications: true } },
         completionProvider: { triggerCharacters: ['.', '{', ',', '[', '(', ':', '<', '|', '='] },
         signatureHelpProvider: { triggerCharacters: ['{', ',', ':'] },
+        inlayHintProvider: true,
+        codeLensProvider: { resolveProvider: false },
         semanticTokensProvider: {
             documentSelector: [{ scheme: 'file', pattern: '**/*.hmf' }],
             legend: { tokenTypes: semanticTypes, tokenModifiers: ['declaration'] },
@@ -657,18 +761,29 @@ connection.onCompletion(params => params.textDocument.uri.endsWith('.hmf') ? hea
 connection.onSignatureHelp(signatureHelp);
 connection.onCodeAction(codeActions);
 connection.onWorkspaceSymbol(workspaceSymbols);
+connection.languages.inlayHint.on(inlayHints);
+connection.onCodeLens(codeLenses);
 connection.languages.semanticTokens.on(headerTokens);
 connection.onRequest('hmf/storageCompletion', candidates);
 connection.onHover(params => {
     if (params.textDocument.uri.endsWith('.hmf')) {
         const found = headerDeclarationAt(params) ?? headerTypeAt(params);
         if (!found) return null;
-        const { declaration } = found;
+        const { declaration, pack } = found;
         const lines = [];
         if (declaration.entityAlias) lines.push(`entity ${declaration.entityAlias}: ${declaration.name.text}`);
         else if (declaration.type) lines.push(`${declaration.name.text}: ${declaration.type.text ?? declaration.type.name ?? ''}`);
         else lines.push(`${declaration.kind ?? 'field'} ${declaration.id ?? declaration.name.text}`);
         if (declaration.doc) lines.push(declaration.doc);
+        const indexed = declaration.kind === 'struct' || declaration.kind === 'class' ? pack.index.types.get(declaration.id)
+            : declaration.kind === 'entity' ? pack.index.entities.get(declaration.id) : null;
+        if (indexed?.resolved?.fields?.size) {
+            lines.push('fields: ' + [...indexed.resolved.fields.entries()]
+                .map(([name, field]) => `${name}: ${field.resolved?.display ?? field.resolved?.name ?? 'any'}`).join(', '));
+        }
+        if (indexed?.methods?.length) {
+            lines.push('methods: ' + indexed.methods.map(m => `${m.name.text} → ${m.id}`).join(', '));
+        }
         const token = found.token ?? declaration.aliasToken ?? declaration.name;
         const doc = documents.get(params.textDocument.uri);
         return { contents: { kind: 'plaintext', value: lines.join('\n') }, range: offsetRange(doc, token.start, token.end) };

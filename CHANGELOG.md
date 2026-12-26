@@ -1,5 +1,13 @@
 # 変更履歴
 
+## 0.37.0
+
+- Inlay Hints（`.mcfunction` の NBT パス末尾型表示・`entity` メソッドの実行主体表示）を追加しました。
+- CodeLens（`.hmf` 宣言上の型参照数・メソッド数表示）を追加しました。
+- `.hmf` のホバーで継承展開済みフィールド一覧とメソッド一覧を表示するよう強化しました。
+- `/// @deprecated` コメントによる非推奨診断（`DiagnosticTag.Deprecated`）に対応しました。
+- CLI に `hmf deps`（依存関係グラフ表示）と `hmf infer-functions`（既存 `.mcfunction` からマクロ関数宣言の草案生成）を追加しました。
+
 ## 0.36.0
 
 - フィールド宣言を `name: Type;`（TS/Rust 寄り）に統一しました（破壊的変更）。`hmf infer` の出力とサンプルも更新済みです。

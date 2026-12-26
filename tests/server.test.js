@@ -233,6 +233,29 @@ test('isolates nested datapacks and refreshes diagnostics after deletion', { tim
         });
         assert.ok(actions.some(a => a.title.includes("'y'")));
 
+        // Inlay hints & CodeLens
+        const hints = await connection.sendRequest('textDocument/inlayHint', {
+            textDocument: { uri: uri(drawing) },
+            range: { start: { line: 0, character: 0 }, end: { line: 5, character: 0 } }
+        });
+        assert.ok(hints.some(h => h.label === ': int?'));
+        const lenses = await connection.sendRequest('textDocument/codeLens', { textDocument: document });
+        assert.ok(lenses.some(l => l.command?.title.includes('type ref')));
+
+        // @deprecated annotation diagnostic
+        const depHeaderSrc = 'namespace game; /// @deprecated Use new_fn instead\nfunction game:old_fn { x: int; }';
+        const depHeader = put('first/data/game/header/deprecated.hmf', depHeaderSrc);
+        const depFnSrc = 'function game:old_fn {x: 1}';
+        const depFn = put('first/data/game/function/use_old.mcfunction', depFnSrc);
+        await connection.sendNotification('workspace/didChangeWatchedFiles', {
+            changes: [{ uri: uri(depHeader), type: 1 }, { uri: uri(depFn), type: 1 }]
+        });
+        await connection.sendNotification('textDocument/didOpen', {
+            textDocument: { uri: uri(depFn), version: 1, text: depFnSrc, languageId: 'plaintext' }
+        });
+        await waitFor(() => diagnostics.get(uri(depFn))?.some(d => d.tags?.includes(2)));
+        assert.ok(diagnostics.get(uri(depFn)).some(d => d.message.includes('Use new_fn instead')));
+
         await connection.sendRequest('shutdown');
         await connection.sendNotification('exit');
     } finally {

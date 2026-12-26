@@ -40,12 +40,12 @@ data modify storage game:runtime player.hp set value "full"
 
 | 対象 | 主な機能 |
 | --- | --- |
-| ヘッダー | `struct`、`class`、単一継承、リスト、Optional、Union、型エイリアス、Enum |
-| Storage | NBT パス、リテラルの代入・マージ・リスト挿入、Storage 間コピー |
-| マクロ関数 | インライン引数、`with storage`、本体の `$(引数名)` |
-| Entity・Block・Scoreboard | 対応する Entity 型とタグ、条件と対象が同じ座標の Block、`scoreboard players set` |
-| Minecraft 固有型 | リソース ID、Selector、UUID、1.20.5 以降の保存形式の Item Stack。コンポーネントの値検査は `damage` と `custom_data` に対応 |
-| ナビゲーション | 型・NBT フィールド・マクロ引数などの定義や参照、型付き Function・Predicate ID から実ファイルへの移動 |
+| ヘッダー | `struct`、`class`、単一継承、リスト、Optional、Union、型エイリアス、Enum（値省略可）、匿名インライン `struct`、`///` ドキュメントコメント（`@deprecated` 対応） |
+| Storage | NBT パス、リテラルの代入・マージ・リスト挿入、Storage 間コピー、`data remove storage` 精密追跡、バックスラッシュ継続行（`\`） |
+| マクロ関数 | インライン引数、`with storage`、本体の `$(引数名)`、関数タグ契約（`function #ns:event`）、引数なし `function id;` |
+| Entity・Block・Scoreboard | 論理名付き Entity 宣言・複数タグ・単一継承・メソッド、プレイヤー NBT 書き込み警告、条件と対象が同じ座標の Block、`scoreboard players set` |
+| Minecraft 固有型 | リソース ID、Selector、UUID、1.20.5 以降の保存形式の `item_stack` および `item_stack<T>`（`minecraft:custom_data` 型検査）。コンポーネントの値検査は `damage` と `custom_data` に対応 |
+| ナビゲーション・支援 | Outline、CodeLens、Inlay Hints、Signature Help、Quick Fix（`HMF3003` / `HMF4001`）、Workspace Symbol（`Ctrl+T`）、継承展開済みホバー、定義・参照、型名・フィールド名・インライン引数の F2 リネーム |
 
 `.hmf` はアウトラインにも表示されます。F2 による名前変更は型名と、同一パック内でインライン呼び出しされるマクロ引数に対応します。型名の変更は宣言を参照する依存パックにも反映されます。変更先の名前が衝突する場合や、マクロ引数に `with storage` などの呼び出しがある場合は変更を中止します。
 
@@ -84,8 +84,10 @@ npm run check -- examples/storage-demo
 npm run --silent check -- examples/shared-types-demo --format json
 npm run --silent check -- examples/shared-types-demo --format sarif
 npm run --silent check -- infer game:inferred_rewards examples/storage-demo/rewards.snbt
+npm run --silent check -- infer-functions examples/storage-demo
 npm run --silent check -- init path/to/datapack
 npm run --silent check -- docs examples/storage-demo
+npm run --silent check -- deps examples/shared-types-demo
 ```
 
 検査は保存済みのファイルを読みます。ディレクトリを省略するとカレントディレクトリを検査し、対象の下に複数のパックがあればまとめて検査します。終了コードは成功が `0`、診断エラーが `1`、引数や対象ディレクトリなどの問題が `2` です。`--warnings-as-errors` を指定すると警告でも `1` を返します。`infer` は SNBT からヘッダーの草案を生成して標準出力に書き出します。
@@ -133,12 +135,12 @@ The second command reports a type mismatch (`HMF3001`) in the Problems view. Req
 
 | Area | Support |
 | --- | --- |
-| Headers | Structs, classes, single inheritance, lists, optional fields, unions, type aliases, and enums |
-| Storage | NBT paths, literal assignments, merges, list insertions, and copies between storages |
-| Function macros | Inline arguments, `with storage`, and `$(argument)` placeholders |
-| Entities, blocks, and scoreboards | Supported entity type and tag matches, block guards that match the target coordinates, and `scoreboard players set` |
-| Minecraft types | Resource IDs, selectors, UUIDs, and the item stack format introduced in 1.20.5. Component value checking covers `damage` and `custom_data` |
-| Navigation | Outline, definition and reference navigation, and links from typed function and predicate IDs to their files |
+| Headers | Structs, classes, single inheritance, lists, optional fields, unions, type aliases, enums (with auto values), anonymous inline structs, and `///` doc comments (including `@deprecated`) |
+| Storage | NBT paths, literal assignments, merges, list insertions, copies between storages, precise `data remove storage` tracking, and backslash (`\`) continuation lines |
+| Function macros | Inline arguments, `with storage`, `$(argument)` placeholders, function tag contracts (`function #ns:event`), and parameterless `function id;` |
+| Entities, blocks, and scoreboards | Named entity declarations with multi-tag, single inheritance, and methods; player NBT write warnings; block guards matching target coordinates; and `scoreboard players set` |
+| Minecraft types | Resource IDs, selectors, UUIDs, `item_stack`, and `item_stack<T>` for typed `minecraft:custom_data`. Component value checking covers `damage` and `custom_data` |
+| Navigation & editing | Outline, CodeLens, Inlay Hints, Signature Help, Quick Fix (`HMF3003` / `HMF4001`), Workspace Symbol, flattened hover, definition/reference links, and F2 rename for types, fields, and inline macro arguments |
 
 F2 can rename declared types across dependent data packs and macro arguments used by inline calls in the same pack. Rename stops if the new name conflicts or a macro call uses `with storage` or another unsupported argument source. HMF checks supported commands where it can resolve a type. Use an extension such as Spyglass for broader vanilla command checking. HMF's `give` component diagnostics and completions are disabled by default.
 
@@ -175,8 +177,10 @@ npm run check -- examples/storage-demo
 npm run --silent check -- examples/shared-types-demo --format json
 npm run --silent check -- examples/shared-types-demo --format sarif
 npm run --silent check -- infer game:inferred_rewards examples/storage-demo/rewards.snbt
+npm run --silent check -- infer-functions examples/storage-demo
 npm run --silent check -- init path/to/datapack
 npm run --silent check -- docs examples/storage-demo
+npm run --silent check -- deps examples/shared-types-demo
 ```
 
 The checker reads saved files. It checks the current directory if no directory is specified and discovers data packs below it. Exit codes are `0` for success, `1` for diagnostics at error severity, and `2` for invocation problems. Use `--warnings-as-errors` to return `1` for warnings as well. The `infer` command writes a draft header to standard output.

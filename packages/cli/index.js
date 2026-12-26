@@ -11,8 +11,10 @@ const {
 
 const usage = 'Usage: hmf [directory] [--format text|json|sarif] [--warnings-as-errors]\n'
     + '       hmf infer <storage-id> <snbt-file|->\n'
+    + '       hmf infer-functions [directory]\n'
     + '       hmf init [directory]\n'
-    + '       hmf docs [directory]';
+    + '       hmf docs [directory]\n'
+    + '       hmf deps [directory]';
 const severityNames = ['', 'error', 'warning', 'info', 'hint'];
 const sarifLevels = { error: 'error', warning: 'warning', info: 'note', hint: 'note' };
 
@@ -205,6 +207,48 @@ function checkWorkspace(directory) {
     return { packs: workspace.size, functions: functionCount, diagnostics };
 }
 
+function showDeps(directory) {
+    const workspace = workspacePacks([directory], true);
+    if (!workspace.size) throw new Error('No Datapack containing pack.mcmeta was found.');
+    const lines = [];
+    for (const [root, config] of workspace) {
+        const label = relative(directory, root) || path.basename(root);
+        const deps = [...config.dependencies].map(dep => relative(directory, dep) || path.basename(dep));
+        lines.push(`${label}${deps.length ? ` -> ${deps.join(', ')}` : ' (no dependencies)'}`);
+    }
+    return lines.join('\n') + '\n';
+}
+
+function inferFunctions(directory) {
+    const workspace = workspacePacks([directory], true);
+    if (!workspace.size) throw new Error('No Datapack containing pack.mcmeta was found.');
+    const filesByRoot = listPackFiles(workspace, true);
+    const paramsByFn = new Map();
+    for (const [root] of workspace) {
+        for (const file of filesByRoot.get(root)) {
+            if (!isFunction(file)) continue;
+            const rel = relative(root, file);
+            const match = /^data\/([a-z0-9_.-]+)\/functions?\/([a-z0-9_./-]+)\.mcfunction$/.exec(rel);
+            if (!match) continue;
+            const fnId = `${match[1]}:${match[2]}`;
+            const text = fs.readFileSync(file, 'utf8');
+            for (const line of text.split(/\r\n|\r|\n/)) {
+                if (!/^\s*\$/.test(line)) continue;
+                for (const m of line.matchAll(/\$\(([A-Za-z_][A-Za-z_0-9]*)\)/g)) {
+                    if (!paramsByFn.has(fnId)) paramsByFn.set(fnId, new Set());
+                    paramsByFn.get(fnId).add(m[1]);
+                }
+            }
+        }
+    }
+    if (!paramsByFn.size) return '// No macro functions found.\n';
+    const blocks = [];
+    for (const [fnId, params] of [...paramsByFn].sort(([a], [b]) => a.localeCompare(b))) {
+        blocks.push([`function ${fnId} {`, ...[...params].map(p => `    ${p}: any;`), '}'].join('\n'));
+    }
+    return blocks.join('\n\n') + '\n';
+}
+
 function run(args) {
     if (args[0] === 'infer') {
         const [, id, filename] = args;
@@ -222,6 +266,14 @@ function run(args) {
     }
     if (args[0] === 'docs') {
         process.stdout.write(generateDocs(path.resolve(args[1] ?? '.')));
+        return;
+    }
+    if (args[0] === 'deps') {
+        process.stdout.write(showDeps(path.resolve(args[1] ?? '.')));
+        return;
+    }
+    if (args[0] === 'infer-functions') {
+        process.stdout.write(inferFunctions(path.resolve(args[1] ?? '.')));
         return;
     }
     const options = parseArgs(args);
