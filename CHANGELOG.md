@@ -1,5 +1,11 @@
 # 変更履歴
 
+## 0.37.1
+
+- `execute` の `if/unless items`・`if/unless score`・`anchored`・`positioned`・`rotated`・`in`・`align` などの節を読み飛ばし、後続の `run data modify storage` や `run scoreboard` で定義ジャンプ・補完・ホバー・型検査が効くよう修正しました。
+- `data remove storage` / `data get storage` / `execute if data storage` / `execute store … storage` の Storage ID・パスから定義ジャンプ等ができるよう修正しました。
+- `scoreboard objectives add`・`scoreboard players operation`・`execute … run scoreboard` の Objective シンボル解決に対応しました。
+
 ## 0.37.0
 
 - Inlay Hints（`.mcfunction` の NBT パス末尾型表示・`entity` メソッドの実行主体表示）を追加しました。

@@ -673,7 +673,7 @@ test('checks and completes a function call under supported execute clauses', () 
     assert.deepEqual(codes(inspectLine(prefix + 'game:run with storage game:good', index)), []);
     assert.deepEqual(codes(inspectLine(prefix + 'game:run with storage game:bad', index)), ['HMF4002']);
     assert.deepEqual(complete(prefix + 'game:r', prefix.length + 'game:r'.length, index).map(item => item.label), ['game:run']);
-    assert.deepEqual(codes(inspectLine('execute positioned ~ ~ ~ run function game:run {}', index)), []);
+    assert.deepEqual(codes(inspectLine('execute positioned ~ ~ ~ run function game:run {}', index)), ['HMF4001']);
 });
 
 test('checks the same required arguments for direct, execute and return function calls', () => {
@@ -926,4 +926,23 @@ test('checks function tag contracts (#ns:event)', () => {
     assert.deepEqual(codes(inspectLine('function #game:on_damage {amount:5}', index)), ['HMF4001']);
     assert.deepEqual(codes(inspectLine('function #game:on_damage with storage game:args', index)), []);
     assert.deepEqual(complete('function #game:on', 17, index).map(i => i.label), ['#game:on_damage']);
+});
+
+test('resolves symbols through execute if items/score, data remove/get, and scoreboard add/operation', () => {
+    const index = buildIndex([{ uri: 'exec', text: `namespace game;
+        struct Spec { damage: int; }
+        storage specs { pistol: Spec; }
+        storage runtime { active: Spec; }
+        scoreboard game.a : int;
+        scoreboard game.b : int;` }]);
+    const syms = line => inspectLine(line, index).symbols.map(s => s.token.text);
+    assert.deepEqual(syms('execute if items entity @s weapon.mainhand *[minecraft:custom_data~{gun_id:"pistol"}] run data modify storage game:runtime active set from storage game:specs pistol'),
+        ['game:runtime', 'game:specs', 'pistol', 'active']);
+    assert.deepEqual(syms('data remove storage game:runtime active'), ['game:runtime', 'active']);
+    assert.deepEqual(syms('data get storage game:runtime active.damage'), ['game:runtime', 'active', 'damage']);
+    assert.deepEqual(syms('scoreboard objectives add game.a dummy'), ['game.a']);
+    assert.deepEqual(syms('execute if score @s game.a matches 1.. run scoreboard players operation @s game.a = #src game.b'),
+        ['game.a', 'game.b']);
+    assert.deepEqual(syms('execute if data storage game:runtime active run return 0'),
+        ['game:runtime', 'active']);
 });

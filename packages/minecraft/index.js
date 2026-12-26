@@ -113,9 +113,13 @@ function readSnbt(text, offset) {
     }
 }
 
-const command = /^\s*data\s+modify\s+storage\s+/;
+    const command = /^\s*data\s+modify\s+storage\s+/;
 function context(line, start = 0) {
     const prefix = command.exec(line.slice(start));
+    return prefix ? storageContext(line, start + prefix[0].length) : null;
+}
+function anyStorageCommandContext(line, start = 0) {
+    const prefix = /^\s*data\s+(?:modify|remove|get)\s+storage\s+/.exec(line.slice(start));
     return prefix ? storageContext(line, start + prefix[0].length) : null;
 }
 
@@ -570,10 +574,20 @@ function inspectLine(line, index, config = {}) {
     const receiver = methodReceiver(index, config);
     const execution = executeContext(line, index, receiver);
     const result = inspectCommand(line, index, config, execution, receiver);
+    for (const guard of execution?.storageGuards ?? []) {
+        const declaration = index.storage.get(guard.id);
+        if (!declaration || declaration.invalid) continue;
+        result.symbols.push({ token: { text: guard.id, start: guard.idStart, end: guard.idEnd }, declaration, type: declaration.resolved });
+        const path = pathTokens(guard.path, guard.pathStart);
+        if (path) resolvePath(declaration.resolved, path, result.symbols, () => {});
+    }
     for (const output of execution?.storageWrites ?? []) {
         const declaration = index.storage.get(output.id);
         const path = pathTokens(output.path, output.pathStart);
         if (!declaration || declaration.invalid || !path) continue;
+        if (output.idStart != null) {
+            result.symbols.push({ token: { text: output.id, start: output.idStart, end: output.idEnd }, declaration, type: declaration.resolved });
+        }
         const destination = resolvePath(declaration.resolved, path, result.symbols, () => {});
         if (destination && config.mode !== 'off') {
             compareTypes(destination, output, (code, message) =>
@@ -624,7 +638,7 @@ function inspectCommand(line, index, config, execution, receiver) {
         }
         return result;
     }
-    const score = scoreboardContext(line);
+    const score = scoreboardContext(line, execution?.commandStart);
     if (score) return inspectScoreboard(line, score, index, config);
     const call = functionCall(line, index, execution);
     if (call) return inspectFunction(line, call, index, config, execution?.storageGuards ?? [], execution ? execution.declaration : receiver);
@@ -646,7 +660,19 @@ function inspectCommand(line, index, config, execution, receiver) {
     }
     const typed = typedDataContext(line, index, execution, receiver);
     const ctx = typed ?? context(line, execution?.commandStart);
-    if (!ctx || (!typed && !resource.test(ctx.id.text))) return result;
+    if (!ctx) {
+        const readOrRemove = anyStorageCommandContext(line, execution?.commandStart);
+        if (readOrRemove && resource.test(readOrRemove.id.text)) {
+            const decl = index.storage.get(readOrRemove.id.text);
+            if (decl && !decl.invalid) {
+                result.symbols.push({ token: readOrRemove.id, declaration: decl, type: decl.resolved });
+                const p = pathTokens(readOrRemove.path, readOrRemove.pathStart ?? 0);
+                if (p) resolvePath(decl.resolved, p, result.symbols, () => {});
+            }
+        }
+        return result;
+    }
+    if (!typed && !resource.test(ctx.id.text)) return result;
     const declaration = typed?.declaration ?? index.storage.get(ctx.id.text);
     if (declaration && !declaration.invalid) result.symbols.push({ token: ctx.id, declaration, type: declaration.resolved });
     const mode = config.mode || 'normal';

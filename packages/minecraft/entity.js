@@ -89,6 +89,8 @@ function executeContext(line, index, receiver = null) {
         const storage = /^(if\s+data|unless\s+data|store\s+(?:result|success))\s+storage\s+([a-z0-9_./:-]+)\s+/.exec(rest);
         if (storage) {
             const [clause, action, id] = storage;
+            const idStart = cursor + clause.lastIndexOf(id);
+            const idEnd = idStart + id.length;
             const start = cursor + clause.length;
             const end = argumentEnd(line, start);
             if (end == null || end === start) return null;
@@ -98,14 +100,54 @@ function executeContext(line, index, receiver = null) {
                 if (!output) return null;
                 const typeStart = end + output[0].indexOf(output[1]);
                 const storeKind = /\bsuccess$/.test(action) ? 'success' : 'result';
-                storageWrites.push({ id, path, pathStart: start, name: output[1], storeKind, start: typeStart, end: typeStart + output[1].length });
+                storageWrites.push({ id, idStart, idEnd, path, pathStart: start, name: output[1], storeKind, start: typeStart, end: typeStart + output[1].length });
                 cursor = end + output[0].length;
             } else {
                 const gap = /^\s+/.exec(line.slice(end));
                 if (!gap) return null;
-                if (/^if\s/.test(action)) storageGuards.push({ id, path });
+                if (/^if\s/.test(action)) storageGuards.push({ id, idStart, idEnd, path, pathStart: start });
                 cursor = end + gap[0].length;
             }
+            continue;
+        }
+        const skipArgs = count => {
+            for (let i = 0; i < count; i++) {
+                const end = argumentEnd(line, cursor);
+                if (end == null || end === cursor) return false;
+                const gap = /^\s+/.exec(line.slice(end));
+                if (!gap) return false;
+                cursor = end + gap[0].length;
+            }
+            return true;
+        };
+        const itemsClause = /^(?:if|unless)\s+items\s+(entity|block)\s+/.exec(rest);
+        if (itemsClause) {
+            cursor += itemsClause[0].length;
+            if (!skipArgs(itemsClause[1] === 'block' ? 5 : 3)) return null;
+            continue;
+        }
+        const scoreClause = /^(?:if|unless)\s+score\s+/.exec(rest);
+        if (scoreClause) {
+            cursor += scoreClause[0].length;
+            if (!skipArgs(2)) return null;
+            const cmp = /^(?:matches\s+|(?:<|<=|=|>=|>)\s+)/.exec(line.slice(cursor));
+            if (!cmp) return null;
+            cursor += cmp[0].length;
+            if (!skipArgs(cmp[0].startsWith('matches') ? 1 : 2)) return null;
+            continue;
+        }
+        const simpleClause = /^(?:(anchored|in|align)\s+|(positioned|rotated)\s+as\s+|(positioned)\s+(?!over\s)|((?:if|unless)\s+(?:predicate|dimension|function))\s+|((?:if|unless)\s+loaded)\s+|((?:if|unless)\s+block)\s+|((?:if|unless)\s+biome)\s+)/.exec(rest);
+        if (simpleClause) {
+            cursor += simpleClause[0].length;
+            const count = simpleClause[1] || simpleClause[2] || simpleClause[4] ? 1
+                : simpleClause[5] ? 2 : simpleClause[3] ? 3 : 4;
+            if (!skipArgs(count)) return null;
+            continue;
+        }
+        const rotatedPair = /^rotated\s+/.exec(rest);
+        if (rotatedPair) {
+            cursor += rotatedPair[0].length;
+            if (!skipArgs(2)) return null;
             continue;
         }
         const clause = /^(as|at|if\s+entity|unless\s+entity)\s+/.exec(rest);

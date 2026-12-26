@@ -1,15 +1,40 @@
 const { diagnostic, objective } = require('../core');
 const { argumentEnd } = require('./arguments');
 
-function scoreboardContext(line) {
-    const prefix = /^\s*scoreboard\s+players\s+(set|get|add|remove|reset)\s+/.exec(line);
+function scoreboardContext(line, commandStart = 0) {
+    const slice = line.slice(commandStart);
+    const objAdd = /^\s*scoreboard\s+objectives\s+add\s+/.exec(slice);
+    if (objAdd) {
+        const start = commandStart + objAdd[0].length;
+        const text = /^\S*/.exec(line.slice(start))[0];
+        if (!text) return null;
+        return { operation: 'objective_add', token: { text, start, end: start + text.length } };
+    }
+    const prefix = /^\s*scoreboard\s+players\s+(set|get|add|remove|reset|operation)\s+/.exec(slice);
     if (!prefix) return null;
-    const start = prefix[0].length;
+    const start = commandStart + prefix[0].length;
     const cursor = argumentEnd(line, start);
     if (cursor === null || cursor === start || cursor >= line.length) return null;
-    const objectiveStart = cursor + /^\s+/.exec(line.slice(cursor))[0].length;
+    const gap = /^\s+/.exec(line.slice(cursor));
+    if (!gap) return null;
+    const objectiveStart = cursor + gap[0].length;
     const text = /^\S*/.exec(line.slice(objectiveStart))[0];
-    return { operation: prefix[1], token: { text, start: objectiveStart, end: objectiveStart + text.length } };
+    const result = { operation: prefix[1], token: { text, start: objectiveStart, end: objectiveStart + text.length } };
+    if (prefix[1] === 'operation') {
+        const afterFirst = result.token.end;
+        const opMatch = /^\s+(?:[+\-*/%]?=|<|>|><)\s+/.exec(line.slice(afterFirst));
+        if (opMatch) {
+            const srcTargetStart = afterFirst + opMatch[0].length;
+            const srcTargetEnd = argumentEnd(line, srcTargetStart);
+            const srcGap = srcTargetEnd != null && srcTargetEnd > srcTargetStart && /^\s+/.exec(line.slice(srcTargetEnd));
+            if (srcGap) {
+                const srcObjStart = srcTargetEnd + srcGap[0].length;
+                const srcObjText = /^\S*/.exec(line.slice(srcObjStart))[0];
+                if (srcObjText) result.extraTokens = [{ text: srcObjText, start: srcObjStart, end: srcObjStart + srcObjText.length }];
+            }
+        }
+    }
+    return result;
 }
 
 function scoreAllows(type, value) {
@@ -20,12 +45,17 @@ function scoreAllows(type, value) {
 
 function inspectScoreboard(line, context, index, config) {
     const result = { symbols: [], diagnostics: [] };
-    const { token, operation } = context;
+    const { token, operation, extraTokens = [] } = context;
+    for (const candidate of [token, ...extraTokens]) {
+        if (!objective.test(candidate.text)) continue;
+        const declaration = index.scoreboard.get(candidate.text);
+        if (!declaration || declaration.invalid) continue;
+        result.symbols.push({ token: candidate, declaration, type: declaration.resolved });
+    }
     if (!objective.test(token.text)) return result;
     const declaration = index.scoreboard.get(token.text);
     if (!declaration || declaration.invalid) return result;
     const type = declaration.resolved;
-    result.symbols.push({ token, declaration, type });
     if (operation !== 'set' || config.mode === 'off') return result;
     const literal = /^\s+(\S+)\s*$/.exec(line.slice(token.end));
     if (!literal || literal[1] === '-') return result;
