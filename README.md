@@ -17,11 +17,11 @@ HMF は Minecraft Java Edition のデータパック向けの VS Code 拡張で�
 namespace game;
 
 struct Player {
-    int hp;
+    hp: int;
 }
 
 storage game:runtime {
-    Player player;
+    player: Player;
 }
 ```
 
@@ -82,7 +82,10 @@ HMF の検査対象は、宣言とコマンドから型を解決できる箇所�
 ```sh
 npm run check -- examples/storage-demo
 npm run --silent check -- examples/shared-types-demo --format json
+npm run --silent check -- examples/shared-types-demo --format sarif
 npm run --silent check -- infer game:inferred_rewards examples/storage-demo/rewards.snbt
+npm run --silent check -- init path/to/datapack
+npm run --silent check -- docs examples/storage-demo
 ```
 
 検査は保存済みのファイルを読みます。ディレクトリを省略するとカレントディレクトリを検査し、対象の下に複数のパックがあればまとめて検査します。終了コードは成功が `0`、診断エラーが `1`、引数や対象ディレクトリなどの問題が `2` です。`--warnings-as-errors` を指定すると警告でも `1` を返します。`infer` は SNBT からヘッダーの草案を生成して標準出力に書き出します。
@@ -109,11 +112,11 @@ HMF is a VS Code extension for Minecraft Java Edition data packs. Declare Storag
 namespace game;
 
 struct Player {
-    int hp;
+    hp: int;
 }
 
 storage game:runtime {
-    Player player;
+    player: Player;
 }
 ```
 
@@ -170,7 +173,10 @@ In the repository, use Node.js 22 or later and run `npm ci`. If you extracted th
 ```sh
 npm run check -- examples/storage-demo
 npm run --silent check -- examples/shared-types-demo --format json
+npm run --silent check -- examples/shared-types-demo --format sarif
 npm run --silent check -- infer game:inferred_rewards examples/storage-demo/rewards.snbt
+npm run --silent check -- init path/to/datapack
+npm run --silent check -- docs examples/storage-demo
 ```
 
 The checker reads saved files. It checks the current directory if no directory is specified and discovers data packs below it. Exit codes are `0` for success, `1` for diagnostics at error severity, and `2` for invocation problems. Use `--warnings-as-errors` to return `1` for warnings as well. The `infer` command writes a draft header to standard output.

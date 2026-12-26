@@ -1,7 +1,7 @@
 const { diagnostic, resource } = require('../core');
 const { scoreboardContext, inspectScoreboard, completeScoreboard } = require('./scoreboard');
 const { argumentEnd } = require('./arguments');
-const { parseSelector, entityDeclaration, executeContext } = require('./entity');
+const { parseSelector, entityDeclaration, executeContext, isPlayerSelector } = require('./entity');
 const { blockContext } = require('./block');
 const { itemStack } = require('../core/item-stack');
 const { giveContext, componentEntries, giveCompletion } = require('./give');
@@ -190,6 +190,29 @@ function rememberFields(known, id, parts) {
 
 function trackStoragePresence(line, known) {
     if (/^\s*(?:#|$)/.test(line)) return;
+    const removed = /^\s*data\s+remove\s+storage\s+([a-z0-9_./:-]+)(?:\s+(\S+))?\s*$/.exec(line);
+    if (removed) {
+        const [, rawId, rawPath] = removed;
+        if (!resource.test(qualifiedId(rawId))) {
+            known.clear();
+            return;
+        }
+        const storagePrefix = JSON.stringify([qualifiedId(rawId)]).slice(0, -1);
+        if (!rawPath) {
+            for (const key of known) if (key.startsWith(storagePrefix + ',')) known.delete(key);
+            return;
+        }
+        const parts = fieldPath(pathTokens(rawPath, 0));
+        if (!parts) {
+            known.clear();
+            return;
+        }
+        const exact = presenceKey(rawId, parts);
+        const descendants = exact.slice(0, -1) + ',';
+        known.delete(exact);
+        for (const key of known) if (key.startsWith(descendants)) known.delete(key);
+        return;
+    }
     const target = context(line);
     const path = target?.path && fieldPath(pathTokens(target.path, target.pathStart));
     const set = path && /^\s+set\s+value\s+/.exec(line.slice(target.pathEnd));
@@ -376,7 +399,9 @@ function functionContext(line, commandStart) {
     const start = commandStart + prefix[0].length;
     const text = /^[^\s]*/.exec(line.slice(start))[0];
     const end = start + text.length;
-    const id = text.includes(':') ? text : 'minecraft:' + text;
+    const id = text.startsWith('#')
+        ? (text.includes(':') ? text : '#minecraft:' + text.slice(1))
+        : (text.includes(':') ? text : 'minecraft:' + text);
     return { token: { text, start, end }, id, argumentsStart: end + /^\s*/.exec(line.slice(end))[0].length };
 }
 
@@ -501,7 +526,7 @@ function storageCopySource(line, destination) {
 
 function inspectFunction(line, ctx, index, config, guards, receiver) {
     const result = { diagnostics: [], symbols: [] };
-    const declaration = resource.test(ctx.id) && index.functions.get(ctx.id);
+    const declaration = resource.test(ctx.id.replace(/^#/, '')) && index.functions.get(ctx.id);
     if (!declaration || declaration.invalid) return result;
     const type = declaration.resolved;
     result.symbols.push({ token: ctx.token, declaration, type });
@@ -604,6 +629,21 @@ function inspectCommand(line, index, config, execution, receiver) {
     const call = functionCall(line, index, execution);
     if (call) return inspectFunction(line, call, index, config, execution?.storageGuards ?? [], execution ? execution.declaration : receiver);
     const result = { diagnostics: [], symbols: [] };
+    if (config.mode !== 'off') {
+        const cmdStart = execution?.commandStart ?? 0;
+        const modEntity = /^\s*data\s+modify\s+entity\s+/.exec(line.slice(cmdStart));
+        if (modEntity) {
+            const selStart = cmdStart + modEntity[0].length;
+            const selEnd = argumentEnd(line, selStart);
+            if (selEnd != null && selEnd > selStart) {
+                const selector = line.slice(selStart, selEnd);
+                if (isPlayerSelector(selector, execution ? execution.declaration : receiver)) {
+                    result.diagnostics.push(diagnostic('HMF3001', { text: selector, start: selStart, end: selEnd },
+                        'Player NBT cannot be modified in vanilla Minecraft.', 2));
+                }
+            }
+        }
+    }
     const typed = typedDataContext(line, index, execution, receiver);
     const ctx = typed ?? context(line, execution?.commandStart);
     if (!ctx || (!typed && !resource.test(ctx.id.text))) return result;

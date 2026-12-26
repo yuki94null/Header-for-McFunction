@@ -182,12 +182,39 @@ function inspectDocument(pack, filename, source) {
     const storagePresence = new Set();
     const settings = { ...documentSettings(pack, filename), storagePresence };
     const diagnostics = [];
-    source.split(/\r\n|\r|\n/).forEach((line, number) => {
+    const lines = source.split(/\r\n|\r|\n/);
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (!/^\s*#/.test(line) && /\\\s*$/.test(line) && i + 1 < lines.length) {
+            const segments = [];
+            let combined = '';
+            let j = i;
+            while (j < lines.length) {
+                const raw = lines[j];
+                const isContinued = /\\\s*$/.test(raw) && j + 1 < lines.length;
+                const leadTrim = j === i ? 0 : /^\s*/.exec(raw)[0].length;
+                const body = raw.slice(leadTrim, isContinued ? raw.replace(/\\\s*$/, '').length : raw.length);
+                const logStart = combined.length;
+                combined += body;
+                segments.push({ line: j, startCol: leadTrim, logStart, logEnd: combined.length });
+                if (!isContinued) break;
+                j++;
+            }
+            for (const item of inspectLine(combined, pack.index, settings).diagnostics) {
+                const seg = segments.find(s => item.start >= s.logStart && item.start <= s.logEnd) ?? segments[0];
+                const start = seg.startCol + Math.max(0, item.start - seg.logStart);
+                const end = seg.startCol + Math.max(0, Math.min(item.end, seg.logEnd) - seg.logStart);
+                diagnostics.push({ ...item, line: seg.line, start, end: Math.max(start + 1, end) });
+            }
+            trackStoragePresence(combined, storagePresence);
+            i = j;
+            continue;
+        }
         for (const item of inspectLine(line, pack.index, settings).diagnostics) {
-            diagnostics.push({ ...item, line: number });
+            diagnostics.push({ ...item, line: i });
         }
         trackStoragePresence(line, storagePresence);
-    });
+    }
     return diagnostics;
 }
 

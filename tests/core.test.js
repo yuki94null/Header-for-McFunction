@@ -25,19 +25,19 @@ test('completes header types in parser contexts and replaces the whole partial t
     assert.deepEqual(labels('namespace game; storage game:state:^'), ['Local', 'Alias', 'shared:Player']);
     assert.deepEqual(labels('namespace game; scoreboard score: ^'), ['int', 'bool', 'Mode']);
     assert.deepEqual(labels('namespace game; enum Example: ^'), ['int', 'string']);
-    assert.deepEqual(labels('namespace game; struct Draft { resource<it^> target; }'), ['item']);
+    assert.deepEqual(labels('namespace game; struct Draft { target: resource<it^>; }'), ['item']);
     assert.ok(labels('namespace game; type Draft = (int | str^)[];').includes('string'));
-    assert.deepEqual(labels('namespace game; struct Draft { int field^; }'), []);
+    assert.deepEqual(labels('namespace game; struct Draft { field^: int; }'), []);
     assert.deepEqual(labels('namespace game; struct Draft { // str^\n}'), []);
     assert.deepEqual(labels('namespace game; struct Draft { /* str^ */ }'), []);
-    const text = 'namespace game; struct Draft { shared:Pla^yer target; }';
+    const text = 'namespace game; struct Draft { target: shared:Pla^yer; }';
     const [item] = at(text);
     assert.equal(item.label, 'shared:Player');
     assert.equal(text.replace('^', '').slice(item.start, item.end), 'shared:Player');
 });
 
 test('offers missing required macro arguments before optional ones', () => {
-    const index = buildIndex([{ uri: 'calls', text: 'namespace game; function game:draw { int? alpha; int x; int y; }' }]);
+    const index = buildIndex([{ uri: 'calls', text: 'namespace game; function game:draw { alpha: int?; x: int; y: int; }' }]);
     const input = 'return run function game:draw {x:1, ';
     const items = complete(input, input.length, index);
     assert.deepEqual(items.map(item => [item.label, item.sortText]), [['y', '0y'], ['alpha', '1alpha']]);
@@ -45,21 +45,21 @@ test('offers missing required macro arguments before optional ones', () => {
 
 const player = {
     uri: 'file:///player.hmf',
-    text: 'namespace game; struct Player { string name; int hp; int level; }'
+    text: 'namespace game; struct Player { name: string; hp: int; level: int; }'
 };
 const storage = {
     uri: 'file:///storage.hmf',
-    text: 'namespace other; storage game:runtime { game:Player player; compound metadata; any payload; bool alive; }'
+    text: 'namespace other; storage game:runtime { player: game:Player; metadata: compound; payload: any; alive: bool; }'
 };
 
 test('infers a header that accepts its sample and checks their common field types', () => {
     const source = '{settings:{active:1b},items:[{count:1,mixed:5},{mixed:"x"},{count:3}],empty:[],array:[I;1,2]}';
     const header = inferStorage('game:sample', source);
-    assert.match(header, /byte active;/);
-    assert.match(header, /int\? count;/);
-    assert.match(header, /\(int \| string\)\? mixed;/);
-    assert.match(header, /any\[\] empty;/);
-    assert.match(header, /int_array array;/);
+    assert.match(header, /active: byte;/);
+    assert.match(header, /count: int\?;/);
+    assert.match(header, /mixed: \(int \| string\)\?;/);
+    assert.match(header, /empty: any\[\];/);
+    assert.match(header, /array: int_array;/);
     const index = buildIndex([{ uri: 'inferred.hmf', text: header }]);
     assert.equal(index.diagnostics.size, 0);
     assert.deepEqual(codes(inspect('game:sample items set value [{mixed:1}]', index)), []);
@@ -69,10 +69,10 @@ test('infers a header that accepts its sample and checks their common field type
 });
 
 test('links type tokens inside aliases, unions, lists, extends and fields', () => {
-    const shared = { uri: 'shared.hmf', text: 'namespace shared; struct Player { int hp; }' };
+    const shared = { uri: 'shared.hmf', text: 'namespace shared; struct Player { hp: int; }' };
     const consumer = { uri: 'consumer.hmf', text: `namespace app;
         type Players = (shared:Player | string)[];
-        struct Child extends shared:Player { Players players; }
+        struct Child extends shared:Player { players: Players; }
         storage app:root : Child;` };
     const index = buildIndex([shared, consumer]);
     const references = [...typeReferences(parseHeader(consumer).declarations, index)];
@@ -128,7 +128,7 @@ test('uses saved declarations during an unfinished edit and clears on deletion',
 });
 
 test('reports unsupported constructs and cycles', () => {
-    const invalid = buildIndex([{ uri: 'hmf', text: 'namespace a; struct A { B b; } struct B { A a; } storage a:loop : A;' }]);
+    const invalid = buildIndex([{ uri: 'hmf', text: 'namespace a; struct A { b: B; } struct B { a: A; } storage a:loop : A;' }]);
     assert.deepEqual(invalid.diagnostics.get('hmf').map(item => item.code), ['HMF2004']);
     assert.equal(invalid.storage.get('a:loop').invalid, true);
     assert.equal(buildIndex([{ uri: 'hmf', text: 'namespace a; struct A extends B {}' }]).diagnostics.get('hmf')[0].code, 'HMF2001');
@@ -158,7 +158,7 @@ test('handles SNBT numeric suffixes, boolean bytes and array values', () => {
 });
 
 test('checks inline function arguments and handles invalid or unsupported calls', () => {
-    const header = { uri: 'file:///function.hmf', text: 'namespace game; function game:damage { int amount; string target; }' };
+    const header = { uri: 'file:///function.hmf', text: 'namespace game; function game:damage { amount: int; target: string; }' };
     const index = buildIndex([header]);
     const call = (args, settings) => inspectLine('function game:damage' + args, index, settings);
     assert.deepEqual(codes(call(' {amount:5,target:"Steve"}')), []);
@@ -176,7 +176,7 @@ test('checks inline function arguments and handles invalid or unsupported calls'
 });
 
 test('completes function IDs and available top-level argument keys', () => {
-    const index = buildIndex([{ uri: 'file:///function.hmf', text: 'namespace game; function game:damage { int amount; string target; }' }]);
+    const index = buildIndex([{ uri: 'file:///function.hmf', text: 'namespace game; function game:damage { amount: int; target: string; }' }]);
     function candidates(line) { return complete(line, line.length, index); }
     assert.deepEqual(candidates('function game:da').map(item => item.label), ['game:damage']);
     assert.deepEqual(candidates('function game:damage {').map(item => item.label), ['amount', 'target']);
@@ -189,12 +189,12 @@ test('matches typed storage arguments at the root and at a field path', () => {
     const index = buildIndex([{
         uri: 'file:///arguments.hmf',
         text: `namespace game;
-            struct Args { int amount; string target; }
-            struct Wider { int amount; string target; int extra; }
-            struct Wrong { string amount; }
-            function game:damage { int amount; string target; }
+            struct Args { amount: int; target: string; }
+            struct Wider { amount: int; target: string; extra: int; }
+            struct Wrong { amount: string; }
+            function game:damage { amount: int; target: string; }
             storage game:root : Args;
-            storage game:queue { Wider args; Wrong wrong; int scalar; compound unknown; any dynamic; }`
+            storage game:queue { args: Wider; wrong: Wrong; scalar: int; unknown: compound; dynamic: any; }`
     }]);
     const prefix = 'function game:damage with storage ';
     const call = (suffix, config) => inspectLine(prefix + suffix, index, config);
@@ -221,12 +221,12 @@ test('uses class fields as NBT and methods as vanilla function signatures', () =
         uri: 'file:///class.hmf',
         text: `namespace game;
             class Fighter {
-                int hp;
+                hp: int;
                 function init = game:fighter/init;
-                function damage = game:fighter/damage { int amount; };
+                function damage = game:fighter/damage { amount: int; };
             }
             storage game:fighter : Fighter;
-            storage game:args { int amount; }`
+            storage game:args { amount: int; }`
     };
     const index = buildIndex([header]);
     assert.equal(index.diagnostics.size, 0);
@@ -244,12 +244,12 @@ test('reports duplicate class methods and shared function IDs', () => {
     const uri = 'file:///duplicates.hmf';
     const index = buildIndex([{ uri, text: `namespace game;
         class Fighter {
-            int hp;
-            function move = game:first { int amount; };
-            function move = game:second { int amount; };
-            function run = game:third { int amount; };
+            hp: int;
+            function move = game:first { amount: int; };
+            function move = game:second { amount: int; };
+            function run = game:third { amount: int; };
         }
-        function game:third { int amount; }
+        function game:third { amount: int; }
         storage game:fighter : Fighter;` }]);
     assert.equal(index.diagnostics.get(uri).filter(item => item.code === 'HMF2002').length, 4);
     for (const id of ['first', 'second', 'third']) assert.deepEqual(codes(inspectLine('function game:' + id, index)), []);
@@ -257,12 +257,12 @@ test('reports duplicate class methods and shared function IDs', () => {
 });
 
 test('inherits fields across files and namespaces with original types and definitions', () => {
-    const base = { uri: 'file:///base.hmf', text: 'namespace base; struct Detail { int hp; } struct Parent { Detail stats; }' };
+    const base = { uri: 'file:///base.hmf', text: 'namespace base; struct Detail { hp: int; } struct Parent { stats: Detail; }' };
     const child = { uri: 'file:///child.hmf', text: `namespace game;
-        class Middle extends base:Parent { int level; }
-        struct Child extends Middle { string name; }
+        class Middle extends base:Parent { level: int; }
+        struct Child extends Middle { name: string; }
         storage game:child : Child;
-        storage game:root { Child entity; }` };
+        storage game:root { entity: Child; }` };
     const index = buildIndex([child, base]);
     assert.equal(index.diagnostics.size, 0);
     assert.deepEqual(codes(inspect('game:child stats.hp set value 5', index)), []);
@@ -281,9 +281,9 @@ test('distinguishes inheritance cycles, recursive fields and inherited name coll
         struct A extends B {}
         class B extends A {}
         struct Self extends Self {}
-        struct Parent { int hp; }
-        struct Child extends Parent { int hp; }
-        struct Recursive { Descendant loop; }
+        struct Parent { hp: int; }
+        struct Child extends Parent { hp: int; }
+        struct Recursive { loop: Descendant; }
         struct Descendant extends Recursive {}
         storage game:bad : Child;` }]);
     assert.deepEqual(index.diagnostics.get(uri).map(item => item.code), ['HMF2003', 'HMF2003', 'HMF2002', 'HMF2004']);
@@ -292,10 +292,10 @@ test('distinguishes inheritance cycles, recursive fields and inherited name coll
 
 test('validates list literals, indexed paths, argument sources and field completions', () => {
     const index = buildIndex([{ uri: 'file:///list.hmf', text: `namespace game;
-        struct Player { int hp; }
-        struct Args { int[] numbers; }
-        storage game:list { Player[] players; int[][] matrix; int_array array; Args[] good; Player[] bad; }
-        function game:run { int[] numbers; }` }]);
+        struct Player { hp: int; }
+        struct Args { numbers: int[]; }
+        storage game:list { players: Player[]; matrix: int[][]; array: int_array; good: Args[]; bad: Player[]; }
+        function game:run { numbers: int[]; }` }]);
     assert.equal(index.diagnostics.size, 0);
     assert.deepEqual(codes(inspect('game:list players set value [{hp:10},{hp:20}]', index)), []);
     assert.deepEqual(codes(inspect('game:list players set value []', index)), []);
@@ -323,13 +323,13 @@ test('supports optional fields, aliases, union precedence and enum literals', ()
             type Numeric = int | float;
             enum State : string { WAIT = "waiting", PLAY = "play", }
             enum Difficulty : int { EASY = 0, HARD = 2 }
-            struct Entry { State state; string? note; }` },
+            struct Entry { state: State; note: string?; }` },
         { uri: 'game', text: `namespace game;
             type Entry = base:Entry;
             type Notes = string?;
-            struct Data { base:Numeric number; (int | string)[] mix; Entry entry; Notes text; base:Difficulty difficulty; }
+            struct Data { number: base:Numeric; mix: (int | string)[]; entry: Entry; text: Notes; difficulty: base:Difficulty; }
             storage game:data : Data;
-            function game:run { base:State state; string? detail; }` }
+            function game:run { state: base:State; detail: string?; }` }
     ]);
     assert.equal(index.diagnostics.size, 0);
     const assign = body => codes(inspect('game:data ' + body, index));
@@ -353,7 +353,7 @@ test('diagnoses optional misuse, alias cycles and duplicate enum values', () => 
         type A = B;
         type B = A;
         enum E : int { A = 1, B = 1 }
-        struct Invalid { int?[] field; }` }]);
+        struct Invalid { field: int?[]; }` }]);
     assert.deepEqual(index.diagnostics.get('bad').map(item => item.code), ['HMF2004', 'HMF2002', 'HMF1001']);
 });
 
@@ -361,10 +361,10 @@ test('checks optional, union and enum contracts for storage-backed calls', () =>
     const index = buildIndex([{ uri: 'types', text: `namespace game;
         enum Allowed : string { X = "x" }
         enum Wider : string { X = "x", Y = "y" }
-        function game:run { Allowed mode; int | string count; string? label; }
-        storage game:ok { Allowed mode; int | string count; }
-        storage game:wide { Wider mode; int | long count; }
-        storage game:optional { Allowed? mode; int count; }` }]);
+        function game:run { mode: Allowed; count: int | string; label: string?; }
+        storage game:ok { mode: Allowed; count: int | string; }
+        storage game:wide { mode: Wider; count: int | long; }
+        storage game:optional { mode: Allowed?; count: int; }` }]);
     assert.equal(index.diagnostics.size, 0);
     assert.deepEqual(codes(inspectLine('function game:run with storage game:ok', index)), []);
     assert.deepEqual(codes(inspectLine('function game:run with storage game:wide', index)), ['HMF4002', 'HMF4002']);
@@ -373,9 +373,9 @@ test('checks optional, union and enum contracts for storage-backed calls', () =>
 
 test('checks list insertions and partial compound merges', () => {
     const index = buildIndex([{ uri: 'mutations', text: `namespace game;
-        struct Position { int x; int y; }
-        struct Item { int count; Position position; }
-        storage game:data { Item item; Item[] items; int_array ids; }` }]);
+        struct Position { x: int; y: int; }
+        struct Item { count: int; position: Position; }
+        storage game:data { item: Item; items: Item[]; ids: int_array; }` }]);
     const update = body => codes(inspect('game:data ' + body, index));
     assert.deepEqual(update('items append value {count:1,position:{x:0,y:0}}'), []);
     assert.deepEqual(update('items prepend value {count:1,position:{x:0}}'), ['HMF3003']);
@@ -419,11 +419,11 @@ test('checks scoreboard set values and provides objective symbols and completion
 
 test('selects one entity declaration using explicit type and positive tags', () => {
     const index = buildIndex([{ uri: 'entity', text: `namespace game;
-        struct Player { int hp; }
-        entity minecraft:marker { compound data; }
-        entity minecraft:marker where tag = "game.player" { Player data; }
-        entity minecraft:marker where tag = "game.enemy" { string data; }
-        entity minecraft:player { int Health; }` }]);
+        struct Player { hp: int; }
+        entity minecraft:marker { data: compound; }
+        entity minecraft:marker where tag = "game.player" { data: Player; }
+        entity minecraft:marker where tag = "game.enemy" { data: string; }
+        entity minecraft:player { Health: int; }` }]);
     assert.equal(index.diagnostics.size, 0);
     const selector = '@e[type=marker,tag=game.player,limit=1]';
     const get = (target, path) => inspectLine('data get entity ' + target + ' ' + path, index);
@@ -446,16 +446,16 @@ test('selects one entity declaration using explicit type and positive tags', () 
 test('selects the most specific entity tag set and inherits fields and method signatures', () => {
     const index = buildIndex([{ uri: 'items', text: `namespace game;
         entity minecraft:marker where tag = "usable" {
-            string id;
-            function use = game:use { int amount; };
+            id: string;
+            function use = game:use { amount: int; };
         }
         entity minecraft:marker where tag = "healing", tag = "usable"
             extends minecraft:marker where tag = "usable" {
-            int uses;
+            uses: int;
             function heal = game:heal;
         }
-        entity minecraft:marker where tag = "rare" { int rarity; }
-        entity minecraft:armor_stand { string CustomName; }` }]);
+        entity minecraft:marker where tag = "rare" { rarity: int; }
+        entity minecraft:armor_stand { CustomName: string; }` }]);
     assert.equal(index.diagnostics.size, 0);
     const one = '@e[type=marker,tag=usable,tag=healing,limit=1]';
     const inspect = (line, functionId) => inspectLine(line, index, { functionId });
@@ -479,15 +479,15 @@ test('reports invalid entity inheritance and duplicate tag sets', () => {
     assert.deepEqual(diagnostics('entity minecraft:marker extends minecraft:marker where tag = "missing" {}'), ['HMF2001']);
     assert.deepEqual(diagnostics(`entity minecraft:marker where tag = "base" {}
         entity minecraft:marker where tag = "other" extends minecraft:marker where tag = "base" {}`), ['HMF2001']);
-    assert.deepEqual(diagnostics(`entity minecraft:marker { int count; }
-        entity minecraft:marker where tag = "child" extends minecraft:marker { string count; }`), ['HMF2002']);
+    assert.deepEqual(diagnostics(`entity minecraft:marker { count: int; }
+        entity minecraft:marker where tag = "child" extends minecraft:marker { count: string; }`), ['HMF2002']);
     assert.deepEqual(diagnostics(`entity minecraft:marker where tag = "a", tag = "b" {}
         entity minecraft:marker where tag = "b", tag = "a" {}`), ['HMF2002', 'HMF2002']);
 });
 
 test('uses a block declaration only when the guard proves the same coordinates', () => {
     const index = buildIndex([{ uri: 'blocks', text: `namespace game;
-        block minecraft:chest { string? CustomName; compound[] Items; }` }]);
+        block minecraft:chest { CustomName: string?; Items: compound[]; }` }]);
     const prefix = 'execute if block ~ ~ ~ minecraft:chest run data ';
     const get = path => inspectLine(prefix + 'get block ~ ~ ~ ' + path, index);
     assert.deepEqual(codes(get('Items')), []);
@@ -506,9 +506,9 @@ test('uses a block declaration only when the guard proves the same coordinates',
 
 test('infers entity @s from execute as for each matching entity', () => {
     const index = buildIndex([{ uri: 'actors', text: `namespace game;
-        struct Actor { int hp; }
-        entity minecraft:marker where tag = "game.actor" { Actor data; }
-        entity minecraft:player { float Health; }` }]);
+        struct Actor { hp: int; }
+        entity minecraft:marker where tag = "game.actor" { data: Actor; }
+        entity minecraft:player { Health: float; }` }]);
     const prefix = 'execute as @e[type=marker,tag=game.actor]';
     const check = line => codes(inspectLine(line, index));
     assert.deepEqual(check(prefix + ' run data get entity @s data.hp'), []);
@@ -516,8 +516,8 @@ test('infers entity @s from execute as for each matching entity', () => {
     assert.deepEqual(check(prefix + ' run data modify entity @s data.hp set value "full"'), ['HMF3001']);
     assert.deepEqual(check('execute as @a run data get entity @s missing'), ['HMF3002']);
     assert.deepEqual(check('execute as @e[tag=game.actor] run data get entity @s missing'), []);
-    assert.deepEqual(check(prefix + ' as @p run data modify entity @s data.hp set value "full"'), ['HMF3002']);
-    assert.deepEqual(check(prefix + ' run data modify entity @p data.hp set value "full"'), []);
+    assert.deepEqual(check(prefix + ' as @p run data modify entity @s data.hp set value "full"'), ['HMF3001', 'HMF3002']);
+    assert.deepEqual(check(prefix + ' run data modify entity @p data.hp set value "full"'), ['HMF3001']);
     assert.deepEqual(check('execute at @e[type=marker,tag=game.actor] run data get entity @s missing'), []);
     assert.deepEqual(check(prefix + ' at @p as @s unless entity @s[tag=ignore] run data get entity @s missing'), ['HMF3002']);
     assert.deepEqual(check(prefix + ' as @e[tag=unknown] run data get entity @s missing'), []);
@@ -531,9 +531,9 @@ test('infers entity @s from execute as for each matching entity', () => {
 test('validates resource IDs, explicit categories and the UUID array shape', () => {
     const index = buildIndex([{ uri: 'references', text: `namespace game;
         type Reward = resource<item>;
-        storage game:refs { resource id; Reward item; uuid owner; }
-        storage game:args { resource<block> reward; }
-        function game:run { Reward reward; }` }]);
+        storage game:refs { id: resource; item: Reward; owner: uuid; }
+        storage game:args { reward: resource<block>; }
+        function game:run { reward: Reward; }` }]);
     assert.equal(index.diagnostics.size, 0);
     const update = command => codes(inspect('game:refs ' + command, index));
     assert.deepEqual(update('id set value "game:foo/bar"'), []);
@@ -553,9 +553,9 @@ test('validates resource IDs, explicit categories and the UUID array shape', () 
 
 test('checks selector literals and distinguishes selector and resource argument types', () => {
     const index = buildIndex([{ uri: 'selectors', text: `namespace game;
-        storage game:data { selector target; }
-        storage game:ids { resource<entity_type> target; }
-        function game:run { selector target; }` }]);
+        storage game:data { target: selector; }
+        storage game:ids { target: resource<entity_type>; }
+        function game:run { target: selector; }` }]);
     assert.equal(index.diagnostics.size, 0);
     const update = value => codes(inspect('game:data target set value ' + value, index));
     assert.deepEqual(update('"@s"'), []);
@@ -570,8 +570,8 @@ test('checks selector literals and distinguishes selector and resource argument 
 
 test('checks only indexed namespaces for local function and predicate IDs', () => {
     const index = buildIndex([{ uri: 'references', text: `namespace game;
-        storage game:refs { resource<function> callback; resource<predicate> filter; }
-        function game:run { resource<function> callback; }` }]);
+        storage game:refs { callback: resource<function>; filter: resource<predicate>; }
+        function game:run { callback: resource<function>; }` }]);
     index.resources = resourceCatalog();
     for (const file of ['data/shared/function/heal.mcfunction', 'data/shared/predicates/filter.json',
         'data/minecraft/function/custom.mcfunction', 'data/ignored/function/not_a_function.json']) indexResource(index.resources, file);
@@ -592,9 +592,9 @@ test('checks only indexed namespaces for local function and predicate IDs', () =
 
 test('links typed resource literals to files and leaves plain strings alone', () => {
     const index = buildIndex([{ uri: 'reference.hmf', text: `namespace game;
-        struct Links { resource<function>[] callbacks; string label; }
-        storage game:refs { Links links; }
-        function game:run { resource<predicate> filter; }` }]);
+        struct Links { callbacks: resource<function>[]; label: string; }
+        storage game:refs { links: Links; }
+        function game:run { filter: resource<predicate>; }` }]);
     index.resources = resourceCatalog();
     indexResource(index.resources, 'data/shared/function/heal.mcfunction', 'common/heal.mcfunction');
     indexResource(index.resources, 'data/shared/functions/heal.mcfunction', 'legacy/heal.mcfunction');
@@ -609,7 +609,7 @@ test('links typed resource literals to files and leaves plain strings alone', ()
 });
 
 test('checks saved item stacks and known component values in literals and paths', () => {
-    const index = buildIndex([{ uri: 'items', text: 'namespace game; storage game:items { item_stack reward; }' }]);
+    const index = buildIndex([{ uri: 'items', text: 'namespace game; storage game:items { reward: item_stack; }' }]);
     const change = body => codes(inspect('game:items ' + body, index));
     assert.deepEqual(change('reward set value {id:"diamond_pickaxe"}'), []);
     assert.deepEqual(change('reward set value {count:1}'), ['HMF3003']);
@@ -644,7 +644,7 @@ test('checks direct give component values and completes distinct command compone
 });
 
 test('uses a function signature for macro placeholders', () => {
-    const index = buildIndex([{ uri: 'macro', text: 'namespace game; function game:run { int amount; string target; }' }]);
+    const index = buildIndex([{ uri: 'macro', text: 'namespace game; function game:run { amount: int; target: string; }' }]);
     const settings = { functionId: 'game:run' };
     const body = '$scoreboard players remove $(target) game.hp $(amout)';
     const result = inspectLine(body, index, settings);
@@ -662,9 +662,9 @@ test('uses a function signature for macro placeholders', () => {
 
 test('checks and completes a function call under supported execute clauses', () => {
     const index = buildIndex([{ uri: 'calls', text: `namespace game;
-        function game:run { int count; }
-        storage game:good { int count; }
-        storage game:bad { string count; }` }]);
+        function game:run { count: int; }
+        storage game:good { count: int; }
+        storage game:bad { count: string; }` }]);
     const prefix = 'execute as @a at @s if entity @s run function ';
     const line = prefix + 'game:run {count:"bad"}';
     const result = inspectLine(line, index);
@@ -678,8 +678,8 @@ test('checks and completes a function call under supported execute clauses', () 
 
 test('checks the same required arguments for direct, execute and return function calls', () => {
     const index = buildIndex([{ uri: 'calls', text: `namespace game;
-        function game:draw { int x; int y; }
-        storage game:args { int x; int y; }` }]);
+        function game:draw { x: int; y: int; }
+        storage game:args { x: int; y: int; }` }]);
     const args = ' {x:1}';
     const direct = inspectLine('function game:draw' + args, index).diagnostics;
     assert.deepEqual(direct.map(item => item.code), ['HMF4001']);
@@ -698,8 +698,8 @@ test('checks the same required arguments for direct, execute and return function
 
 test('checks explicit compute and execute store output types at the destination', () => {
     const index = buildIndex([{ uri: 'numeric', text: `namespace game;
-        storage game:state { int count; double exact; float[] samples; }
-        function game:draw { int x; }` }]);
+        storage game:state { count: int; exact: double; samples: float[]; }
+        function game:draw { x: int; }` }]);
     for (const [line, badType] of [
         ['data modify storage game:state count set compute default float 1.5', 'float'],
         ['data modify storage game:state count set compute entity @e[limit=1, type=minecraft:marker] float 1', 'float'],
@@ -725,10 +725,10 @@ test('uses consecutive Storage writes and positive existence guards for required
     const root = path.resolve('fixtures');
     const filename = path.join(root, 'data/game/function/main.mcfunction');
     const index = buildIndex([{ uri: 'presence', text: `namespace game;
-        struct Args { int? x; int? y; }
-        storage game:draw { Args args; }
-        function game:draw { int x; int y; }
-        function game:typed { string x; int y; }` }]);
+        struct Args { x: int?; y: int?; }
+        storage game:draw { args: Args; }
+        function game:draw { x: int; y: int; }
+        function game:typed { x: string; y: int; }` }]);
     const check = (...lines) => inspectDocument({ root, index, settings: {} }, filename, lines.join('\n'))
         .map(item => [item.line, item.code, item.message]);
     const base = 'data modify storage game:draw args';
@@ -739,7 +739,7 @@ test('uses consecutive Storage writes and positive existence guards for required
     assert.deepEqual(check(base + ' set value {x:1,y:2}', call), []);
     assert.deepEqual(check(base + '.x set value 1', base + ' set value {y:2}', call), [missing(2, 'x')]);
     assert.deepEqual(check(base + ' set value {x:1,y:2}', 'data remove storage game:draw args.x', call),
-        [missing(2, 'x'), missing(2, 'y')]);
+        [missing(2, 'x')]);
     assert.deepEqual(check('execute if data storage game:draw args.x run ' + call), [missing(0, 'y')]);
     assert.deepEqual(check('execute unless data storage game:draw args.x run ' + call), [missing(0, 'x'), missing(0, 'y')]);
     assert.deepEqual(check('execute if data storage game:draw args.x if data storage game:draw args.y run return run ' + call), []);
@@ -752,10 +752,10 @@ test('uses consecutive Storage writes and positive existence guards for required
 
 test('compares storage copy source types and exposes source path symbols', () => {
     const index = buildIndex([{ uri: 'copy', text: `namespace game;
-        struct Profile { int hp; string name; }
-        struct Wider { int hp; string name; int level; }
-        storage game:out { Profile player; }
-        storage game:in { Profile player; Wider extra; string label; compound unknown; }
+        struct Profile { hp: int; name: string; }
+        struct Wider { hp: int; name: string; level: int; }
+        storage game:out { player: Profile; }
+        storage game:in { player: Profile; extra: Wider; label: string; unknown: compound; }
         storage game:root : Profile;` }]);
     const prefix = 'data modify storage game:out ';
     const copy = (tail, settings) => inspectLine(prefix + tail, index, settings);
@@ -776,8 +776,8 @@ test('compares storage copy source types and exposes source path symbols', () =>
 
 test('checks element types when inserting from storage', () => {
     const index = buildIndex([{ uri: 'copy', text: `namespace game;
-        storage game:out { int[] values; int_array array; uuid owner; int scalar; }
-        storage game:in { int amount; string label; int[] whole; }` }]);
+        storage game:out { values: int[]; array: int_array; owner: uuid; scalar: int; }
+        storage game:in { amount: int; label: string; whole: int[]; }` }]);
     const prefix = 'data modify storage game:out ';
     const copy = tail => inspectLine(prefix + tail, index);
     assert.deepEqual(codes(copy('values append from storage game:in amount')), []);
@@ -793,14 +793,14 @@ test('checks element types when inserting from storage', () => {
 
 test('merges storage compounds partially and checks replaced list elements fully', () => {
     const index = buildIndex([{ uri: 'merge', text: `namespace game;
-        struct Profile { int hp; string name; }
-        struct Patch { int hp; }
-        struct Wrong { string hp; }
-        storage game:out { Profile player; Profile[] players; }
-        storage game:in { Patch good; Wrong wrong; int scalar; Patch[] players; int extra; }
-        struct Whole { Profile player; Profile[] players; }
-        storage game:root { Whole target; }
-        storage game:list_patch { Patch[] players; }` }]);
+        struct Profile { hp: int; name: string; }
+        struct Patch { hp: int; }
+        struct Wrong { hp: string; }
+        storage game:out { player: Profile; players: Profile[]; }
+        storage game:in { good: Patch; wrong: Wrong; scalar: int; players: Patch[]; extra: int; }
+        struct Whole { player: Profile; players: Profile[]; }
+        storage game:root { target: Whole; }
+        storage game:list_patch { players: Patch[]; }` }]);
     assert.equal(index.diagnostics.size, 0);
     const check = body => codes(inspectLine('data modify storage ' + body, index));
     assert.deepEqual(check('game:out player merge from storage game:in good'), []);
@@ -811,4 +811,119 @@ test('merges storage compounds partially and checks replaced list elements fully
     assert.deepEqual(check('game:root target merge from storage game:list_patch'), ['HMF3003']);
     const line = 'data modify storage game:out player merge from storage game:in go';
     assert.deepEqual(complete(line, line.length, index).map(item => item.label), ['good']);
+});
+
+test('supports v0.36 syntax: doc comments, error recovery, inferred namespace, short IDs, enum auto values, inline struct, function semicolon', () => {
+    const uri = 'file:///pack/data/game/header/types.hmf';
+    const text = `
+/// プレイヤー情報
+struct Player {
+    /// 現在HP
+    hp: int;
+    pos: struct { x: int; y: int; };
+}
+enum Mode : string { WAITING, ACTIVE }
+enum Level : int { LOW, MID = 5, HIGH }
+function init;
+storage runtime { player: Player; mode: Mode; level: Level; }
+class Fighter {
+    hp: int;
+    function strike = fighter/strike { amount: int; };
+}`;
+    const parsed = parseHeader({ uri, text });
+    assert.equal(parsed.diagnostics.length, 0);
+    const index = buildIndex([{ uri, text }]);
+    assert.equal(index.diagnostics.size, 0);
+    assert.equal(index.types.get('game:Player').doc, 'プレイヤー情報');
+    assert.equal(index.types.get('game:Player').fields[0].doc, '現在HP');
+    assert.deepEqual([...index.types.get('game:Mode').resolved.values], ['WAITING', 'ACTIVE']);
+    assert.deepEqual([...index.types.get('game:Level').resolved.values], [0, 5, 6]);
+    assert.ok(index.functions.has('game:init'));
+    assert.ok(index.functions.has('game:fighter/strike'));
+    assert.deepEqual(codes(inspect('game:runtime player.pos.x set value 1', index)), []);
+    assert.deepEqual(codes(inspect('game:runtime player.pos.x set value "bad"', index)), ['HMF3001']);
+    assert.deepEqual(codes(inspect('game:runtime mode set value "WAITING"', index)), []);
+    assert.deepEqual(codes(inspect('game:runtime mode set value "DONE"', index)), ['HMF3004']);
+    assert.deepEqual(codes(inspect('game:runtime level set value 6', index)), []);
+    assert.deepEqual(codes(inspect('game:runtime level set value 1', index)), ['HMF3004']);
+
+    const broken = parseHeader({ uri, text: 'struct Bad { int old; }\nstruct Good { hp: int; }\nstorage bad2 { oops }' });
+    assert.ok(broken.diagnostics.length >= 2);
+    assert.ok(broken.declarations.some(d => d.name?.text === 'Good' && d.complete));
+});
+
+test('supports named entity declarations and inheritance (Option B) with player NBT warning', () => {
+    const index = buildIndex([{ uri: 'entities', text: `namespace game;
+        entity UsableMarker : minecraft:marker [tag="game.usable"] {
+            UUID: uuid;
+            function use = item/use { amount: int; };
+        }
+        entity HealingMarker extends UsableMarker [tag="game.healing"] {
+            uses: int;
+        }` }]);
+    assert.equal(index.diagnostics.size, 0);
+    const sel = '@e[type=marker,tag=game.usable,tag=game.healing,limit=1]';
+    assert.deepEqual(codes(inspectLine(`data get entity ${sel} uses`, index)), []);
+    assert.deepEqual(codes(inspectLine(`data get entity ${sel} UUID`, index)), []);
+    assert.deepEqual(codes(inspectLine(`data get entity ${sel} none`, index)), ['HMF3002']);
+    assert.deepEqual(codes(inspectLine(`execute as ${sel} run function game:item/use {amount:1}`, index)), []);
+    const playerWrite = inspectLine('data modify entity @p Health set value 20.0f', index);
+    assert.equal(playerWrite.diagnostics.length, 1);
+    assert.equal(playerWrite.diagnostics[0].code, 'HMF3001');
+    assert.equal(playerWrite.diagnostics[0].severity, 2);
+    assert.equal(inspectLine('data get entity @p Health', index).diagnostics.length, 0);
+});
+
+test('tracks data remove storage precisely and joins backslash continuations', () => {
+    const { inspectDocument } = require('../packages/project');
+    const index = buildIndex([{ uri: 'ctx', text: `namespace game;
+        storage args { x: int?; y: int?; }
+        storage out { hp: int; }
+        function run { x: int; y: int; }` }]);
+    const doc = [
+        'data modify storage game:args x set value 1',
+        'data modify storage game:args y set value 2',
+        'data remove storage game:args y',
+        'function game:run with storage game:args',
+        'data modify storage game:out \\',
+        '  hp set value "bad"'
+    ].join('\n');
+    const pack = { root: '/pack', index, settings: {} };
+    const diags = inspectDocument(pack, '/pack/data/game/function/test.mcfunction', doc);
+    assert.deepEqual(diags.filter(d => d.line === 3).map(d => d.code), ['HMF4001']);
+    assert.ok(diags.some(d => d.line === 3 && d.message.includes('y')));
+    assert.ok(diags.some(d => d.line === 5 && d.code === 'HMF3001'));
+});
+
+test('checks typed minecraft:custom_data via item_stack<T>', () => {
+    const index = buildIndex([{ uri: 'items', text: `namespace game;
+        struct WeaponData {
+            rarity: string;
+            power: int;
+        }
+        storage game:inv {
+            weapon: item_stack<WeaponData>;
+        }` }]);
+    assert.equal(index.diagnostics.size, 0);
+    assert.deepEqual(codes(inspect('game:inv weapon set value {id:"minecraft:diamond_sword",components:{"minecraft:custom_data":{rarity:"rare",power:10}}}', index)), []);
+    assert.deepEqual(codes(inspect('game:inv weapon set value {id:"minecraft:diamond_sword",components:{"minecraft:custom_data":{rarity:"rare",power:"high"}}}', index)), ['HMF3001']);
+    assert.deepEqual(codes(inspect('game:inv weapon set value {id:"minecraft:diamond_sword",components:{"minecraft:custom_data":{rarity:"rare"}}}', index)), ['HMF3003']);
+    assert.deepEqual(codes(inspect('game:inv weapon.components."minecraft:custom_data".power set value 25', index)), []);
+    assert.deepEqual(codes(inspect('game:inv weapon.components."minecraft:custom_data".unknown set value 1', index)), ['HMF3002']);
+});
+
+test('checks function tag contracts (#ns:event)', () => {
+    const index = buildIndex([{ uri: 'tags', text: `namespace game;
+        function #on_damage {
+            amount: int;
+            source: string;
+        }
+        storage game:args { amount: int; source: string; }` }]);
+    assert.equal(index.diagnostics.size, 0);
+    assert.ok(index.functions.has('#game:on_damage'));
+    assert.deepEqual(codes(inspectLine('function #game:on_damage {amount:5,source:"fall"}', index)), []);
+    assert.deepEqual(codes(inspectLine('function #game:on_damage {amount:"five",source:"fall"}', index)), ['HMF4002']);
+    assert.deepEqual(codes(inspectLine('function #game:on_damage {amount:5}', index)), ['HMF4001']);
+    assert.deepEqual(codes(inspectLine('function #game:on_damage with storage game:args', index)), []);
+    assert.deepEqual(complete('function #game:on', 17, index).map(i => i.label), ['#game:on_damage']);
 });

@@ -61,8 +61,8 @@ async function run() {
 
     const hmf = await vscode.workspace.openTextDocument(header);
     const headerEditor = await vscode.window.showTextDocument(hmf);
-    const field = hmf.getText().indexOf('int hp');
-    const fieldRange = new vscode.Range(hmf.positionAt(field), hmf.positionAt(field + 3));
+    const field = hmf.getText().indexOf('hp: int');
+    const fieldRange = new vscode.Range(hmf.positionAt(field + 4), hmf.positionAt(field + 7));
     assert.ok(await headerEditor.edit(builder => builder.replace(fieldRange, 'string')));
     await eventually(() => assert.equal(diagnoses().find(item => item.code === 'HMF3001')?.range.start.line, 0));
     const brace = hmf.getText().indexOf('}');

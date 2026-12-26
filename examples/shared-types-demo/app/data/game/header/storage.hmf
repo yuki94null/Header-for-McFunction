@@ -1,5 +1,5 @@
 namespace game;
 
 storage game:runtime {
-    shared:Player player;
+    player: shared:Player;
 }

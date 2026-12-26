@@ -1,7 +1,7 @@
 const { fileURLToPath, pathToFileURL } = require('node:url');
 const {
     createConnection, ProposedFeatures, TextDocuments, TextDocumentSyncKind, SymbolKind, ResponseError, LSPErrorCodes,
-    SemanticTokensBuilder, InsertTextFormat
+    SemanticTokensBuilder, InsertTextFormat, CodeActionKind
 } = require('vscode-languageserver/node');
 const { TextDocument } = require('vscode-languageserver-textdocument');
 const { buildIndex, parseHeader, completeHeader, typeReferences, availableTypeName, identifier } = require('../core');
@@ -16,7 +16,16 @@ const documents = new TextDocuments(TextDocument);
 let roots = [];
 let packs = new Map();
 const published = new Set();
+const headerCache = new Map();
 let refreshTimer;
+
+function parseHeaderCached(uri, text) {
+    const cached = headerCache.get(uri);
+    if (cached && cached.text === text) return cached.parsed;
+    const parsed = parseHeader({ uri, text });
+    headerCache.set(uri, { text, parsed });
+    return parsed;
+}
 const toUri = file => pathToFileURL(file).href;
 const uriKey = uri => {
     const file = fileURLToPath(uri);
@@ -161,12 +170,13 @@ function headerDeclarationAt(params) {
     const doc = documents.get(uri);
     const pack = packFor(uri);
     if (!doc || !pack) return null;
-    const parsed = parseHeader({ uri, text: doc.getText() });
+    const parsed = parseHeaderCached(uri, doc.getText());
     if (parsed.diagnostics.length) return null;
     const offset = doc.offsetAt(params.position);
     const contains = item => item.start <= offset && offset < item.end;
     for (const declaration of parsed.declarations) {
-        if (contains(declaration.name) || (declaration.target && contains(declaration.target))) return { pack, declaration };
+        if (contains(declaration.name) || (declaration.aliasToken && contains(declaration.aliasToken))
+            || (declaration.target && contains(declaration.target))) return { pack, declaration };
         const field = declaration.fields?.find(item => contains(item.name));
         if (field) return { pack, declaration: field, owner: declaration };
     }
@@ -178,7 +188,7 @@ function headerTypeAt(params) {
     const pack = packFor(uri);
     if (!doc || !pack) return null;
     const offset = doc.offsetAt(params.position);
-    const parsed = parseHeader({ uri, text: doc.getText() });
+    const parsed = parseHeaderCached(uri, doc.getText());
     for (const { token, target } of typeReferences(parsed.declarations, pack.index)) {
         if (token.start <= offset && offset < token.end) return { pack, declaration: target, token };
     }
@@ -209,16 +219,17 @@ function headerCandidates(params) {
 }
 
 const semanticTypes = ['type', 'struct', 'class', 'enum', 'property', 'function', 'method', 'parameter', 'enumMember'];
-const semanticKinds = new Map([['type', 'type'], ['struct', 'struct'], ['class', 'class'], ['enum', 'enum'], ['function', 'function']]);
+const semanticKinds = new Map([['type', 'type'], ['struct', 'struct'], ['class', 'class'], ['enum', 'enum'], ['function', 'function'], ['entity', 'class']]);
 function headerTokens(params) {
     const { uri } = params.textDocument;
     const document = documents.get(uri);
     if (!document || !uri.endsWith('.hmf')) return { data: [] };
-    const { declarations } = parseHeader({ uri, text: document.getText() });
+    const { declarations } = parseHeaderCached(uri, document.getText());
     const tokens = [];
     for (const declaration of declarations) {
         const kind = declaration.owner ? 'method' : semanticKinds.get(declaration.kind);
-        if (kind) tokens.push({ token: declaration.name, kind, modifier: 1 });
+        if (declaration.aliasToken) tokens.push({ token: declaration.aliasToken, kind: 'class', modifier: 1 });
+        else if (kind) tokens.push({ token: declaration.name, kind, modifier: 1 });
         for (const field of declaration.fields ?? []) {
             tokens.push({ token: field.name, kind: declaration.kind === 'function' ? 'parameter' : 'property', modifier: 1 });
         }
@@ -446,14 +457,15 @@ function documentSymbols(params) {
         type: SymbolKind.TypeParameter, enum: SymbolKind.Enum, scoreboard: SymbolKind.Variable,
         entity: SymbolKind.Object, block: SymbolKind.Object
     };
-    function symbol(item, kind, name = item.name.text) {
+    function symbol(item, kind, name = item.entityAlias ?? item.name.text) {
+        const sel = item.aliasToken ?? item.name;
         return {
             name, kind, range: offsetRange(doc, item.start, item.end),
-            selectionRange: offsetRange(doc, item.name.start, item.name.end)
+            selectionRange: offsetRange(doc, sel.start, sel.end)
         };
     }
-    return parseHeader({ uri: doc.uri, text: doc.getText() }).declarations.filter(item => item.complete && !item.owner).map(item => {
-        const result = symbol(item, kinds[item.kind], item.kind === 'entity' ? item.id : item.name.text);
+    return parseHeaderCached(doc.uri, doc.getText()).declarations.filter(item => item.complete && !item.owner).map(item => {
+        const result = symbol(item, kinds[item.kind], item.kind === 'entity' ? (item.entityAlias ?? item.id) : item.name.text);
         result.children = [
             ...(item.fields ?? []).map(field => symbol(field, SymbolKind.Field)),
             ...(item.methods ?? []).map(method => ({
@@ -467,6 +479,136 @@ function documentSymbols(params) {
         return result;
     });
 }
+function defaultSnbtValue(type) {
+    if (!type) return '0';
+    if (type.enumBase === 'string') return JSON.stringify([...type.values][0] ?? '');
+    if (type.enumBase === 'int') return String([...type.values][0] ?? 0);
+    if (type.element) return '[]';
+    if (type.fields) return '{}';
+    switch (type.name) {
+        case 'byte': return '0b';
+        case 'short': return '0s';
+        case 'int': return '0';
+        case 'long': return '0L';
+        case 'float': return '0.0f';
+        case 'double': return '0.0d';
+        case 'string': case 'selector': return '""';
+        case 'bool': return '0b';
+        case 'byte_array': return '[B;]';
+        case 'int_array': case 'uuid': return '[I;0,0,0,0]';
+        case 'long_array': return '[L;]';
+        default: return '{}';
+    }
+}
+
+function signatureHelp(params) {
+    const context = atPosition(params);
+    if (!context) return null;
+    const { pack, position, line } = context;
+    const call = functionCall(line, pack.index);
+    if (!call || position.character < call.argumentsStart) return null;
+    const declaration = pack.index.functions.get(call.id);
+    if (!declaration || declaration.invalid || !declaration.resolved) return null;
+    const fields = [...declaration.resolved.fields.values()];
+    if (!fields.length) return null;
+    const beforeCursor = line.slice(call.argumentsStart, position.character);
+    const paramList = fields.map(field => {
+        const typeText = field.resolved?.display ?? field.resolved?.name ?? 'any';
+        return `${field.name.text}: ${typeText}`;
+    });
+    const label = `${call.id} { ${paramList.join(', ')} }`;
+    let activeParameter = 0;
+    const currentKey = /([A-Za-z_][A-Za-z_0-9]*)\s*:\s*[^,}]*$/.exec(beforeCursor)?.[1];
+    if (currentKey) {
+        const idx = fields.findIndex(f => f.name.text === currentKey);
+        if (idx >= 0) activeParameter = idx;
+    } else {
+        const commas = (beforeCursor.match(/,/g) ?? []).length;
+        activeParameter = Math.min(commas, fields.length - 1);
+    }
+    return {
+        signatures: [{
+            label,
+            documentation: declaration.doc ? { kind: 'plaintext', value: declaration.doc } : undefined,
+            parameters: fields.map((field, idx) => ({
+                label: paramList[idx],
+                documentation: field.doc ? { kind: 'plaintext', value: field.doc } : undefined
+            }))
+        }],
+        activeSignature: 0,
+        activeParameter
+    };
+}
+
+function workspaceSymbols(params) {
+    const query = (params.query ?? '').toLowerCase();
+    const kinds = {
+        struct: SymbolKind.Struct, class: SymbolKind.Class, storage: SymbolKind.Object, function: SymbolKind.Function,
+        type: SymbolKind.TypeParameter, enum: SymbolKind.Enum, scoreboard: SymbolKind.Variable,
+        entity: SymbolKind.Object, block: SymbolKind.Object
+    };
+    const results = [];
+    const seen = new Set();
+    for (const pack of packs.values()) {
+        for (const table of [pack.index.types, pack.index.storage, pack.index.functions, pack.index.scoreboard, pack.index.entities, pack.index.blocks]) {
+            for (const declaration of table.values()) {
+                if (!declaration.uri || declaration.invalid) continue;
+                const name = declaration.entityAlias ?? declaration.id;
+                if (query && !name.toLowerCase().includes(query) && !declaration.id.toLowerCase().includes(query)) continue;
+                const loc = definitionLocation(pack, declaration);
+                if (!loc) continue;
+                const key = `${loc.uri}:${loc.range.start.line}:${loc.range.start.character}:${name}`;
+                if (seen.has(key)) continue;
+                seen.add(key);
+                results.push({ name, kind: kinds[declaration.kind] ?? SymbolKind.Object, location: loc });
+            }
+        }
+    }
+    return results;
+}
+
+function codeActions(params) {
+    const uri = params.textDocument.uri;
+    if (!uri.endsWith('.mcfunction')) return [];
+    const document = documents.get(uri);
+    const pack = packFor(uri);
+    if (!document || !pack) return [];
+    const actions = [];
+    for (const diag of params.context.diagnostics ?? []) {
+        if (diag.source !== 'HMF') continue;
+        if (diag.code !== 'HMF3003' && diag.code !== 'HMF4001') continue;
+        const missingField = /^Missing required (?:field|macro argument): ([A-Za-z_][A-Za-z_0-9]*)\.$/.exec(diag.message)?.[1];
+        if (!missingField) continue;
+        const lineText = document.getText({
+            start: { line: diag.range.start.line, character: 0 },
+            end: { line: diag.range.start.line + 1, character: 0 }
+        }).replace(/[\r\n]+$/, '');
+        const startOffset = lineText.indexOf('{', Math.max(0, diag.range.start.character - 1));
+        const compoundStart = startOffset >= 0 ? startOffset : lineText.indexOf('{');
+        if (compoundStart < 0) continue;
+        const value = readSnbt(lineText, compoundStart);
+        if (value?.type !== 'compound' || value.fields.has(missingField)) continue;
+        const inspected = inspectLine(lineText, pack.index, { ...documentSettings(pack, fileURLToPath(uri)), mode: 'off' });
+        let fieldType = null;
+        const call = functionCall(lineText, pack.index);
+        if (call && diag.code === 'HMF4001') {
+            fieldType = pack.index.functions.get(call.id)?.resolved?.fields.get(missingField)?.resolved;
+        } else {
+            const sym = [...inspected.symbols].reverse().find(s => s.type?.fields?.has(missingField));
+            fieldType = sym?.type?.fields?.get(missingField)?.resolved;
+        }
+        const insertion = `${value.fields.size ? ', ' : ''}${missingField}: ${defaultSnbtValue(fieldType)}`;
+        const insertPos = { line: diag.range.start.line, character: value.end - 1 };
+        actions.push({
+            title: `Insert missing ${diag.code === 'HMF4001' ? 'argument' : 'field'} '${missingField}'`,
+            kind: CodeActionKind.QuickFix,
+            diagnostics: [diag],
+            edit: { changes: { [uri]: [{ range: { start: insertPos, end: insertPos }, newText: insertion }] } }
+        });
+    }
+    return actions;
+}
+
 connection.onInitialize(params => {
     const folders = params.workspaceFolders ?? (params.rootUri ? [{ uri: params.rootUri }] : []);
     roots = folders.filter(folder => folder.uri.startsWith('file:')).map(folder => fileURLToPath(folder.uri));
@@ -474,6 +616,7 @@ connection.onInitialize(params => {
         textDocumentSync: { openClose: true, change: TextDocumentSyncKind.Incremental, save: true },
         workspace: { workspaceFolders: { supported: true, changeNotifications: true } },
         completionProvider: { triggerCharacters: ['.', '{', ',', '[', '(', ':', '<', '|', '='] },
+        signatureHelpProvider: { triggerCharacters: ['{', ',', ':'] },
         semanticTokensProvider: {
             documentSelector: [{ scheme: 'file', pattern: '**/*.hmf' }],
             legend: { tokenTypes: semanticTypes, tokenModifiers: ['declaration'] },
@@ -483,6 +626,8 @@ connection.onInitialize(params => {
         definitionProvider: true,
         referencesProvider: true,
         documentSymbolProvider: true,
+        workspaceSymbolProvider: true,
+        codeActionProvider: { codeActionKinds: [CodeActionKind.QuickFix] },
         renameProvider: { prepareProvider: true }
     } };
 });
@@ -502,20 +647,40 @@ documents.onDidChangeContent(({ document }) => {
 });
 documents.onDidSave(({ document }) => { if (document.uri.endsWith('.hmf')) scheduleRefresh(); });
 documents.onDidClose(({ document }) => {
-    if (document.uri.endsWith('.hmf')) scheduleRefresh();
+    if (document.uri.endsWith('.hmf')) {
+        headerCache.delete(document.uri);
+        scheduleRefresh();
+    }
     if (document.uri.endsWith('.mcfunction')) publish(document.uri, []);
 });
 connection.onCompletion(params => params.textDocument.uri.endsWith('.hmf') ? headerCandidates(params) : candidates(params));
+connection.onSignatureHelp(signatureHelp);
+connection.onCodeAction(codeActions);
+connection.onWorkspaceSymbol(workspaceSymbols);
 connection.languages.semanticTokens.on(headerTokens);
 connection.onRequest('hmf/storageCompletion', candidates);
 connection.onHover(params => {
+    if (params.textDocument.uri.endsWith('.hmf')) {
+        const found = headerDeclarationAt(params) ?? headerTypeAt(params);
+        if (!found) return null;
+        const { declaration } = found;
+        const lines = [];
+        if (declaration.entityAlias) lines.push(`entity ${declaration.entityAlias}: ${declaration.name.text}`);
+        else if (declaration.type) lines.push(`${declaration.name.text}: ${declaration.type.text ?? declaration.type.name ?? ''}`);
+        else lines.push(`${declaration.kind ?? 'field'} ${declaration.id ?? declaration.name.text}`);
+        if (declaration.doc) lines.push(declaration.doc);
+        const token = found.token ?? declaration.aliasToken ?? declaration.name;
+        const doc = documents.get(params.textDocument.uri);
+        return { contents: { kind: 'plaintext', value: lines.join('\n') }, range: offsetRange(doc, token.start, token.end) };
+    }
     const found = symbolAt(params);
     if (!found) return null;
     const { position, symbol } = found;
     const owner = symbol.declaration.owner;
     const value = owner ? `${owner.id}.${symbol.declaration.name.text} → ${symbol.declaration.id}`
         : `${symbol.token.text}: ${symbol.type.display ?? symbol.type.name}`;
-    return { contents: { kind: 'plaintext', value },
+    const text = symbol.declaration.doc ? `${value}\n${symbol.declaration.doc}` : value;
+    return { contents: { kind: 'plaintext', value: text },
         range: lineRange(position.line, symbol.token.start, symbol.token.end) };
 });
 connection.onDefinition(params => {
@@ -533,8 +698,83 @@ connection.onDefinition(params => {
 });
 connection.onReferences(references);
 connection.onDocumentSymbol(documentSymbols);
+const fieldOwnerKinds = new Set(['struct', 'class', 'storage', 'entity', 'block']);
+function fieldDeclarationAt(params) {
+    if (!params.textDocument.uri.endsWith('.hmf')) return null;
+    const found = headerDeclarationAt(params);
+    if (!found?.owner || !fieldOwnerKinds.has(found.owner.kind)) return null;
+    const table = found.owner.kind === 'struct' || found.owner.kind === 'class' ? found.pack.index.types
+        : found.owner.kind === 'storage' ? found.pack.index.storage
+        : found.owner.kind === 'entity' ? found.pack.index.entities : found.pack.index.blocks;
+    const owner = table.get(found.owner.id);
+    if (!owner || owner.invalid || owner.saved) return null;
+    const field = owner.resolved?.fields.get(found.declaration.name.text);
+    if (!field || !sameDeclaration(field, found.declaration)) return null;
+    return { pack: found.pack, owner, declaration: field };
+}
+
+function renameField(found, newName) {
+    const { owner, declaration } = found;
+    const oldName = declaration.name.text;
+    function reject(message) { throw new ResponseError(LSPErrorCodes.RequestFailed, message); }
+    if (typeof newName !== 'string' || !identifier.test(newName)) {
+        reject('Enter an HMF identifier for the new field name.');
+    }
+    if (newName === oldName) return { documentChanges: [] };
+    if (owner.resolved?.fields.has(newName)) {
+        reject(`Field ${newName} already exists on ${owner.id}.`);
+    }
+    const eligible = [...packs.values()].filter(candidate => sourceHeader(candidate, declaration.uri));
+    for (const candidate of eligible) {
+        for (const table of [candidate.index.types, candidate.index.entities]) {
+            for (const sub of table.values()) {
+                if (sub.invalid || !sub.resolved?.fields) continue;
+                const existing = sub.resolved.fields.get(oldName);
+                if (existing && sameDeclaration(existing, declaration) && sub.resolved.fields.has(newName)) {
+                    reject(`Field ${newName} already exists on ${sub.id}.`);
+                }
+            }
+        }
+    }
+    const editsByFile = new Map();
+    const seenEdits = new Set();
+    function addEdit(uri, version, range) {
+        const key = `${uri}:${range.start.line}:${range.start.character}:${range.end.line}:${range.end.character}`;
+        if (seenEdits.has(key)) return;
+        seenEdits.add(key);
+        if (!editsByFile.has(uri)) editsByFile.set(uri, { textDocument: { uri, version }, edits: [] });
+        editsByFile.get(uri).edits.push({ range, newText: newName });
+    }
+    const headerDoc = documents.get(declaration.uri) ?? sourceHeader(found.pack, declaration.uri);
+    addEdit(headerDoc.uri, documents.get(headerDoc.uri)?.version ?? null, offsetRange(headerDoc, declaration.name.start, declaration.name.end));
+    for (const candidate of eligible) {
+        const { files, open } = functionFiles(candidate);
+        for (const file of files) {
+            const canonical = toUri(file);
+            const buffer = open.get(canonical);
+            const source = buffer?.text ?? read(file);
+            if (source == null) continue;
+            const uri = buffer?.uri ?? canonical;
+            const version = buffer?.version ?? null;
+            const settings = { ...documentSettings(candidate, file), mode: 'off' };
+            source.split(/\r\n|\r|\n/).forEach((line, number) => {
+                if (!line.includes(oldName)) return;
+                for (const item of inspectLine(line, candidate.index, settings).symbols) {
+                    if (!sameDeclaration(item.declaration, declaration)) continue;
+                    const text = line.slice(item.token.start, item.token.end);
+                    const quoted = (text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'"));
+                    const start = item.token.start + (quoted ? 1 : 0);
+                    const end = item.token.end - (quoted ? 1 : 0);
+                    addEdit(uri, version, lineRange(number, start, end));
+                }
+            });
+        }
+    }
+    return { documentChanges: [...editsByFile.values()] };
+}
+
 connection.onPrepareRename(params => {
-    const found = namedTypeAt(params) ?? macroParameter(params);
+    const found = namedTypeAt(params) ?? macroParameter(params) ?? fieldDeclarationAt(params);
     if (!found) return null;
     const doc = documents.get(params.textDocument.uri);
     const { name } = found.declaration;
@@ -543,8 +783,11 @@ connection.onPrepareRename(params => {
         : offsetRange(doc, name.start, name.end), placeholder: name.text };
 });
 connection.onRenameRequest(params => {
-    const found = namedTypeAt(params);
-    return found ? renameNamedType(found, params.newName) : renameMacroParameter(params);
+    const foundType = namedTypeAt(params);
+    if (foundType) return renameNamedType(foundType, params.newName);
+    const foundField = fieldDeclarationAt(params);
+    if (foundField) return renameField(foundField, params.newName);
+    return renameMacroParameter(params);
 });
 documents.listen(connection);
 connection.listen();

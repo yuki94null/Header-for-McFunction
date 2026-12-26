@@ -8,12 +8,12 @@ enum RoundState : string {
 }
 
 struct Round {
-    RoundState state;
-    Measurement time;
-    string? label;
+    state: RoundState;
+    time: Measurement;
+    label: string?;
 }
 
 storage game:round {
-    Round current;
-    Round[] history;
+    current: Round;
+    history: Round[];
 }

@@ -1,4 +1,4 @@
-const { itemStack } = require('./item-stack');
+const { itemStack, createItemStack } = require('./item-stack');
 const primitives = new Set('byte short int long float double string bool compound byte_array int_array long_array any uuid resource item_stack selector'.split(' '));
 const resourceCategories = ['item', 'block', 'entity_type', 'function', 'predicate'];
 const resourceKinds = new RegExp('^(?:' + resourceCategories.join('|') + ')$');
@@ -23,6 +23,12 @@ const entityKey = (id, tags = []) => tags.length
     ? `${id} where ${[...tags].sort().map(tag => `tag = ${JSON.stringify(tag)}`).join(', ')}`
     : id;
 
+function inferNamespace(uri) {
+    if (!uri) return null;
+    const match = /[/\\]data[/\\]([a-z0-9_.-]+)[/\\]/i.exec(uri);
+    return match ? match[1].toLowerCase() : null;
+}
+
 function validScoreType(type) {
     return !type.optional && (type.name === 'int' || type.name === 'bool' || type.enumBase === 'int'
         || Boolean(type.alternatives?.every(validScoreType)));
@@ -33,9 +39,32 @@ function diagnostic(code, token, message, severity = 1) {
 }
 
 function parseHeader(source, onExpected) {
-    const tokens = [...source.text.matchAll(/\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:[^"\\\r\n]|\\.)*"|[A-Za-z0-9_./+-]+|[^\s]/g)]
-        .filter(match => !match[0].startsWith('//') && !match[0].startsWith('/*'))
-        .map(match => ({ text: match[0], start: match.index, end: match.index + match[0].length }));
+    const tokens = [];
+    let pendingDoc = [];
+    let lastEnd = 0;
+    for (const match of source.text.matchAll(/\/\/\/[^\r\n]*|\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:[^"\\\r\n]|\\.)*"|[A-Za-z0-9_./+-]+|[^\s]/g)) {
+        const raw = match[0];
+        if (raw.startsWith('///') && !raw.startsWith('////')) {
+            if (source.text.slice(lastEnd, match.index).split(/\r?\n/).length > 2) pendingDoc = [];
+            pendingDoc.push(raw.slice(3).replace(/^ /, ''));
+            lastEnd = match.index + raw.length;
+            continue;
+        }
+        if (raw.startsWith('//') || raw.startsWith('/*')) {
+            lastEnd = match.index + raw.length;
+            continue;
+        }
+        if (pendingDoc.length && source.text.slice(lastEnd, match.index).split(/\r?\n/).length > 2) {
+            pendingDoc = [];
+        }
+        const token = { text: raw, start: match.index, end: match.index + raw.length };
+        if (pendingDoc.length) {
+            token.doc = pendingDoc.join('\n');
+            pendingDoc = [];
+        }
+        tokens.push(token);
+        lastEnd = token.end;
+    }
     const eof = { text: '', start: source.text.length, end: source.text.length };
     const declarations = [];
     const diagnostics = [];
@@ -53,13 +82,19 @@ function parseHeader(source, onExpected) {
         cursor++;
         return token;
     }
-    function qualified(required) {
-        const first = expect(required ? /^[a-z0-9_.-]+$/ : identifier, 'name');
+    function qualified(required, defaultNamespace) {
+        const first = expect(required ? /^[a-z0-9_./-]+$/ : identifier, 'name');
         const colon = peek();
-        if (required || (colon.text === ':' && colon.start === first.end && tokens[cursor + 1]?.start === colon.end)) {
+        if (colon.text === ':' && colon.start === first.end && tokens[cursor + 1]?.start === colon.end) {
             expect(':');
             const last = expect(required ? /^[a-z0-9_./-]+$/ : identifier, 'qualified name');
             return { text: first.text + ':' + last.text, start: first.start, end: last.end };
+        }
+        if (required) {
+            if (defaultNamespace && !(colon.text === ':' && colon.start === first.end)) {
+                return { text: defaultNamespace + ':' + first.text, start: first.start, end: first.end, short: true };
+            }
+            expect(':');
         }
         return first;
     }
@@ -71,6 +106,10 @@ function parseHeader(source, onExpected) {
                 expect('(');
                 type = typeExpression(kind);
                 expect(')');
+            } else if (peek().text === 'struct' && tokens[cursor + 1]?.text === '{') {
+                const keyword = expect('struct');
+                const inlineFields = fields();
+                type = { kind: 'inline_struct', text: 'struct', fields: inlineFields, start: keyword.start, end: tokens[cursor - 1].end };
             } else {
                 type = qualified(false);
                 if (type.text === 'resource' && peek().text === '<') {
@@ -79,6 +118,11 @@ function parseHeader(source, onExpected) {
                     const category = expect(resourceKinds, 'resource category (item, block, entity_type, function or predicate)');
                     expect('>');
                     type = { ...type, category: category.text };
+                } else if (type.text === 'item_stack' && peek().text === '<') {
+                    expect('<');
+                    const customData = typeExpression('type');
+                    expect('>');
+                    type = { ...type, customData };
                 }
             }
             while (peek().text === '[' || peek().text === '?') {
@@ -102,21 +146,32 @@ function parseHeader(source, onExpected) {
     function enumMembers(base) {
         expect('{');
         const result = [];
+        let nextInt = 0;
         while (peek().text !== '}') {
+            const doc = peek().doc;
             const name = expect(identifier, 'enum member name');
-            expect('=');
-            const literal = expect(base.text === 'string' ? /^"/ : /^[+-]?\d+$/, `${base.text} literal`);
             let value;
-            try {
-                if (base.text === 'string') value = JSON.parse(literal.text);
-                else {
-                    value = Number(literal.text);
-                    if (!Number.isInteger(value) || value < -2147483648 || value > 2147483647) throw new RangeError();
+            let literal = name;
+            if (peek().text === '=') {
+                expect('=');
+                literal = expect(base.text === 'string' ? /^"/ : /^[+-]?\d+$/, `${base.text} literal`);
+                try {
+                    if (base.text === 'string') value = JSON.parse(literal.text);
+                    else {
+                        value = Number(literal.text);
+                        if (!Number.isInteger(value) || value < -2147483648 || value > 2147483647) throw new RangeError();
+                        nextInt = value + 1;
+                    }
+                } catch {
+                    throw diagnostic('HMF1001', literal, `Invalid ${base.text} enum value.`);
                 }
-            } catch {
-                throw diagnostic('HMF1001', literal, `Invalid ${base.text} enum value.`);
+            } else if (base.text === 'string') {
+                value = name.text;
+            } else {
+                if (nextInt > 2147483647) throw diagnostic('HMF1001', name, 'Invalid int enum value.');
+                value = nextInt++;
             }
-            result.push({ name, value, literal });
+            result.push({ name, value, literal, ...(doc ? { doc } : {}) });
             if (peek().text !== '}') expect(',');
         }
         expect('}');
@@ -141,88 +196,196 @@ function parseHeader(source, onExpected) {
         } while (peek().text === ',');
         return tags;
     }
+    function entityBracketTags() {
+        const tags = [];
+        if (peek().text !== '[') return tags;
+        expect('[');
+        while (peek().text !== ']') {
+            expect('tag');
+            expect('=');
+            const literal = expect(/^"/, 'quoted entity tag');
+            let tag;
+            try { tag = JSON.parse(literal.text); }
+            catch { throw diagnostic('HMF1001', literal, 'Invalid quoted entity tag.'); }
+            if (!tag) throw diagnostic('HMF1001', literal, 'Entity tag must not be empty.');
+            if (tags.includes(tag)) throw diagnostic('HMF2002', literal, 'Duplicate entity tag.');
+            tags.push(tag);
+            if (peek().text !== ']') expect(',');
+        }
+        expect(']');
+        return tags;
+    }
     function fields(owner) {
         expect('{');
         const result = [];
         while (peek().text !== '}') {
-            const start = peek().start;
-            if (owner?.methods && peek().text === 'function') {
+            const first = peek();
+            const start = first.start;
+            const doc = first.doc;
+            if (owner?.methods && first.text === 'function') {
                 expect('function');
                 const name = expect(identifier, 'method name');
                 expect('=');
-                const target = qualified(true);
+                const target = qualified(true, owner.namespace);
                 const parameters = peek().text === '{' ? fields() : [];
                 const end = expect(';').end;
                 owner.methods.push({
                     kind: 'function', id: target.text, name, target, fields: parameters,
-                    namespace: owner.namespace, uri: source.uri, owner, complete: true, start, end
+                    namespace: owner.namespace, uri: source.uri, owner, complete: true, start, end,
+                    ...(doc ? { doc } : {})
                 });
                 continue;
             }
-            const type = typeExpression();
             const name = expect(identifier, 'field name');
+            expect(':');
+            const type = typeExpression();
             const end = expect(';').end;
-            result.push({ type, name, uri: source.uri, start, end });
+            result.push({ type, name, uri: source.uri, start, end, ...(doc ? { doc } : {}) });
         }
         expect('}');
         return result;
     }
-    try {
-        offerAtEnd('namespace');
-        expect('namespace');
-        namespace = expect(/^[a-z0-9_.-]+$/, 'namespace').text;
-        expect(';');
+    function recover() {
+        let depth = 0;
         while (peek() !== eof) {
-            const keyword = expect(declarationSyntax, 'type or resource declaration');
-            const kind = keyword.text;
-            const composite = kind === 'struct' || kind === 'class';
-            const isType = composite || kind === 'type' || kind === 'enum';
-            const name = isType ? expect(identifier, 'type name')
-                : kind === 'scoreboard' ? expect(objective, 'scoreboard objective') : qualified(true);
-            const id = isType ? namespace + ':' + name.text : name.text;
-            const declaration = { kind, name, id, namespace, uri: source.uri, start: keyword.start };
-            if (kind === 'class' || kind === 'entity') declaration.methods = [];
-            if (kind === 'entity') {
-                declaration.tags = entityTags();
-                declaration.id = entityKey(id, declaration.tags);
-                if (peek().text === 'extends') {
-                    expect('extends');
-                    declaration.entityParent = qualified(true);
-                    declaration.entityParentTags = entityTags();
-                }
+            const text = peek().text;
+            if (text === '{') {
+                depth++;
+                cursor++;
+                continue;
             }
-            declarations.push(declaration);
-            if (composite && peek().text === 'extends') {
-                expect('extends');
-                offerAtEnd('parent', declaration);
-                declaration.parent = qualified(false);
+            if (text === '}') {
+                cursor++;
+                if (depth <= 1) break;
+                depth--;
+                continue;
             }
-            if (kind === 'scoreboard') {
-                expect(':');
-                declaration.scoreType = typeExpression('scoreboard');
-                expect(';');
-            } else if (kind === 'type') {
-                expect('=');
-                declaration.alias = typeExpression();
-                expect(';');
-            } else if (kind === 'enum') {
-                expect(':');
-                offerAtEnd('enumBase');
-                declaration.enumBase = expect(/^(string|int)$/, 'string or int');
-                declaration.members = enumMembers(declaration.enumBase);
-            } else if (kind === 'storage' && peek().text === ':') {
-                expect(':');
-                offerAtEnd('storage');
-                declaration.type = qualified(false);
-                expect(';');
-            } else {
-                declaration.fields = fields(declaration);
+            if (depth === 0 && (text === ';' || declarationSyntax.test(text))) {
+                if (text === ';') cursor++;
+                break;
             }
-            declaration.complete = true;
-            declaration.end = tokens[cursor - 1].end;
-            if (declaration.methods) declarations.push(...declaration.methods);
+            cursor++;
         }
-        offerAtEnd('declaration');
+    }
+    try {
+        if (peek().text === 'namespace') {
+            expect('namespace');
+            namespace = expect(/^[a-z0-9_.-]+$/, 'namespace').text;
+            expect(';');
+        } else {
+            const inferred = inferNamespace(source.uri);
+            if (inferred) {
+                namespace = inferred;
+            } else {
+                offerAtEnd('namespace');
+                expect('namespace');
+            }
+        }
+        while (peek() !== eof) {
+            const startCursor = cursor;
+            try {
+                const keyword = expect(declarationSyntax, 'type or resource declaration');
+                const kind = keyword.text;
+                const doc = keyword.doc;
+                const composite = kind === 'struct' || kind === 'class';
+                const isType = composite || kind === 'type' || kind === 'enum';
+                let name;
+                let id;
+                let declaration;
+                if (kind === 'entity') {
+                    const isNamedEntity = identifier.test(peek().text)
+                        && !(tokens[cursor + 1]?.text === ':' && tokens[cursor + 1].start === peek().end);
+                    if (isNamedEntity) {
+                        const aliasToken = expect(identifier, 'entity name');
+                        declaration = {
+                            kind, aliasToken, entityAlias: aliasToken.text, namespace, uri: source.uri,
+                            start: keyword.start, methods: [], ...(doc ? { doc } : {})
+                        };
+                        if (peek().text === ':') {
+                            expect(':');
+                            const entityType = qualified(true, namespace);
+                            const tags = entityBracketTags();
+                            declaration.name = entityType;
+                            declaration.tags = tags;
+                            declaration.id = entityKey(entityType.text, tags);
+                        } else if (peek().text === 'extends') {
+                            expect('extends');
+                            const parentAlias = expect(identifier, 'parent entity name');
+                            declaration.entityParentAlias = parentAlias;
+                            declaration.entityOwnTags = entityBracketTags();
+                            declaration.tags = [...declaration.entityOwnTags];
+                            declaration.name = aliasToken;
+                            declaration.id = `alias:${namespace}:${aliasToken.text}`;
+                        } else {
+                            throw diagnostic('HMF1001', peek(), "Expected ':' or 'extends' in named entity declaration.");
+                        }
+                    } else {
+                        name = qualified(true, namespace);
+                        id = name.text;
+                        declaration = { kind, name, id, namespace, uri: source.uri, start: keyword.start, methods: [], ...(doc ? { doc } : {}) };
+                        declaration.tags = entityTags();
+                        declaration.id = entityKey(id, declaration.tags);
+                        if (peek().text === 'extends') {
+                            expect('extends');
+                            declaration.entityParent = qualified(true, namespace);
+                            declaration.entityParentTags = entityTags();
+                        }
+                    }
+                } else {
+                    if (kind === 'function' && peek().text === '#') {
+                        const hash = expect('#');
+                        const target = qualified(true, namespace);
+                        name = { text: '#' + target.text, start: hash.start, end: target.end, isTag: true };
+                    } else {
+                        name = isType ? expect(identifier, 'type name')
+                            : kind === 'scoreboard' ? expect(objective, 'scoreboard objective') : qualified(true, namespace);
+                    }
+                    id = isType ? namespace + ':' + name.text : name.text;
+                    declaration = { kind, name, id, namespace, uri: source.uri, start: keyword.start, ...(doc ? { doc } : {}) };
+                    if (kind === 'class') declaration.methods = [];
+                }
+                declarations.push(declaration);
+                if (composite && peek().text === 'extends') {
+                    expect('extends');
+                    offerAtEnd('parent', declaration);
+                    declaration.parent = qualified(false);
+                }
+                if (kind === 'scoreboard') {
+                    expect(':');
+                    declaration.scoreType = typeExpression('scoreboard');
+                    expect(';');
+                } else if (kind === 'type') {
+                    expect('=');
+                    declaration.alias = typeExpression();
+                    expect(';');
+                } else if (kind === 'enum') {
+                    expect(':');
+                    offerAtEnd('enumBase');
+                    declaration.enumBase = expect(/^(string|int)$/, 'string or int');
+                    declaration.members = enumMembers(declaration.enumBase);
+                } else if (kind === 'storage' && peek().text === ':') {
+                    expect(':');
+                    offerAtEnd('storage');
+                    declaration.type = qualified(false);
+                    expect(';');
+                } else if (kind === 'function' && peek().text === ';') {
+                    expect(';');
+                    declaration.fields = [];
+                } else {
+                    declaration.fields = fields(declaration);
+                }
+                declaration.complete = true;
+                declaration.end = tokens[cursor - 1].end;
+                if (declaration.methods) declarations.push(...declaration.methods);
+            } catch (error) {
+                if (!error.code) throw error;
+                diagnostics.push(error);
+                if (peek() === eof) break;
+                if (cursor === startCursor) cursor++;
+                recover();
+            }
+        }
+        if (!diagnostics.length) offerAtEnd('declaration');
     } catch (error) {
         if (!error.code) throw error;
         diagnostics.push(error);
@@ -279,6 +442,7 @@ function buildIndex(headers, incomplete = false) {
     const functions = new Map();
     const scoreboard = new Map();
     const entities = new Map();
+    const namedEntities = new Map();
     const blocks = new Map();
     const diagnostics = new Map();
     const tables = {
@@ -308,6 +472,18 @@ function buildIndex(headers, incomplete = false) {
             const table = tables[declaration.kind];
             declaration.invalid = !declaration.complete;
             declaration.saved = chosen === saved;
+            if (declaration.kind === 'entity' && declaration.entityAlias) {
+                const aliasId = declaration.namespace + ':' + declaration.entityAlias;
+                const prevAlias = namedEntities.get(aliasId);
+                if (prevAlias) {
+                    duplicate(prevAlias, declaration, `Duplicate entity alias: ${aliasId}.`, 'aliasToken');
+                } else {
+                    namedEntities.set(aliasId, declaration);
+                }
+            }
+            if (declaration.kind === 'entity' && declaration.entityParentAlias) {
+                continue;
+            }
             const previous = table.get(declaration.id);
             if (previous) {
                 duplicate(previous, declaration, `Duplicate declaration: ${declaration.id}.`, 'target');
@@ -335,8 +511,57 @@ function buildIndex(headers, incomplete = false) {
         if (!target && !incomplete) report(declaration.uri, diagnostic('HMF2001', token, `Unknown type: ${token.text}.`));
         return target;
     }
+    function resolveEntityAlias(declaration) {
+        if (!declaration.entityParentAlias || declaration.aliasResolved) return;
+        if (declaration.aliasResolving) {
+            report(declaration.uri, diagnostic('HMF2003', declaration.entityParentAlias, `Circular inheritance: ${declaration.entityParentAlias.text}.`));
+            declaration.invalid = true;
+            declaration.aliasResolved = true;
+            return;
+        }
+        declaration.aliasResolving = true;
+        const parentAliasId = declaration.entityParentAlias.text.includes(':')
+            ? declaration.entityParentAlias.text
+            : declaration.namespace + ':' + declaration.entityParentAlias.text;
+        const parent = namedEntities.get(parentAliasId);
+        if (!parent) {
+            if (!incomplete) {
+                report(declaration.uri, diagnostic('HMF2001', declaration.entityParentAlias, `Unknown entity declaration: ${parentAliasId}.`));
+            }
+            declaration.invalid = true;
+        } else {
+            resolveEntityAlias(parent);
+            if (parent.invalid) {
+                declaration.invalid = true;
+            } else {
+                declaration.base = parent;
+                declaration.name = parent.name;
+                const merged = [...parent.tags];
+                for (const tag of declaration.entityOwnTags ?? []) {
+                    if (!merged.includes(tag)) merged.push(tag);
+                }
+                declaration.tags = merged;
+                declaration.id = entityKey(parent.name.text, merged);
+                const previous = entities.get(declaration.id);
+                if (previous && previous !== declaration) {
+                    duplicate(previous, declaration, `Duplicate declaration: ${declaration.id}.`, 'aliasToken');
+                } else {
+                    entities.set(declaration.id, declaration);
+                }
+            }
+        }
+        declaration.aliasResolving = false;
+        declaration.aliasResolved = true;
+    }
+    for (const declaration of namedEntities.values()) resolveEntityAlias(declaration);
     function validateInheritance(declaration) {
-        if (declaration.invalid || !(declaration.parent || declaration.entityParent) || declaration.inheritanceChecked) return;
+        if (declaration.invalid || !(declaration.parent || declaration.entityParent || declaration.entityParentAlias) || declaration.inheritanceChecked) return;
+        if (declaration.entityParentAlias) {
+            declaration.inheritanceChecked = true;
+            if (declaration.base) validateInheritance(declaration.base);
+            if (declaration.base?.invalid) declaration.invalid = true;
+            return;
+        }
         declaration.inheritanceChecking = true;
         const entityParent = declaration.entityParent;
         const token = entityParent ?? declaration.parent;
@@ -365,7 +590,17 @@ function buildIndex(headers, incomplete = false) {
     }
     function resolve(token, declaration, namedOnly = false) {
         if (primitives.has(token.text) && !namedOnly) {
-            if (token.text === 'item_stack') return itemStack;
+            if (token.text === 'item_stack') {
+                if (!token.customData) return itemStack;
+                const resolvedData = resolveExpression(token.customData, declaration);
+                if (!resolvedData) return null;
+                if (!resolvedData.fields && resolvedData.name !== 'compound' && resolvedData.name !== 'any') {
+                    report(declaration.uri, diagnostic('HMF2001', token, 'item_stack<T> custom_data type must be a struct, class, compound, or any.'));
+                    return null;
+                }
+                const displayName = resolvedData.display ?? resolvedData.name;
+                return createItemStack(resolvedData, `item_stack<${displayName}>`);
+            }
             if (token.text === 'uuid') return { name: 'uuid', nbt: 'int_array' };
             if (token.text === 'selector') return { name: 'selector', nbt: 'string' };
             if (token.text === 'resource') {
@@ -382,6 +617,20 @@ function buildIndex(headers, incomplete = false) {
         return visit(target);
     }
     function resolveExpression(expression, declaration) {
+        if (expression.kind === 'inline_struct') {
+            const fields = new Map();
+            let invalid = false;
+            for (const field of expression.fields) {
+                if (fields.has(field.name.text)) {
+                    report(field.uri, diagnostic('HMF2002', field.name, `Duplicate field: ${field.name.text}.`));
+                    invalid = true;
+                }
+                const type = resolveExpression(field.type, declaration);
+                invalid ||= !type;
+                fields.set(field.name.text, { ...field, resolved: type, saved: declaration.saved });
+            }
+            return invalid ? null : { name: 'struct', fields };
+        }
         if (!expression.kind) return resolve(expression, declaration);
         const alternatives = expression.kind === 'union'
             ? expression.alternatives.map(item => resolveExpression(item, declaration))
@@ -435,7 +684,7 @@ function buildIndex(headers, incomplete = false) {
                 declaration.invalid = true;
             }
         } else {
-            const base = declaration.entityParent ? declaration.base && visit(declaration.base)
+            const base = (declaration.entityParent || declaration.entityParentAlias) ? declaration.base && visit(declaration.base)
                 : declaration.base ? resolve(declaration.parent, declaration, true) : null;
             if (declaration.base && !base) declaration.invalid = true;
             const fields = new Map(base?.fields);
@@ -458,13 +707,17 @@ function buildIndex(headers, incomplete = false) {
     for (const declaration of [...types.values(), ...storage.values(), ...functions.values(), ...scoreboard.values(), ...entities.values(), ...blocks.values()]) {
         visit(declaration);
     }
-    return { types, storage, functions, scoreboard, entities, blocks, diagnostics, incomplete };
+    return { types, storage, functions, scoreboard, entities, namedEntities, blocks, diagnostics, incomplete };
 }
 
 function* typeReferences(declarations, index) {
     function* resolveExpression(expression, namespace) {
         if (!expression) return;
-        if (expression.inner) {
+        if (expression.kind === 'inline_struct') {
+            for (const field of expression.fields) yield* resolveExpression(field.type, namespace);
+        } else if (expression.customData) {
+            yield* resolveExpression(expression.customData, namespace);
+        } else if (expression.inner) {
             yield* resolveExpression(expression.inner, namespace);
         } else if (expression.alternatives) {
             for (const alternative of expression.alternatives) yield* resolveExpression(alternative, namespace);
@@ -484,4 +737,4 @@ function* typeReferences(declarations, index) {
     }
 }
 
-module.exports = { buildIndex, parseHeader, completeHeader, typeReferences, availableTypeName, diagnostic, identifier, resource, objective, entityKey };
+module.exports = { buildIndex, parseHeader, completeHeader, typeReferences, availableTypeName, diagnostic, identifier, resource, objective, entityKey, inferNamespace };

@@ -97,7 +97,8 @@ function executeContext(line, index, receiver = null) {
                 const output = /^\s+(byte|short|int|long|float|double)\s+[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s+/.exec(line.slice(end));
                 if (!output) return null;
                 const typeStart = end + output[0].indexOf(output[1]);
-                storageWrites.push({ id, path, pathStart: start, name: output[1], start: typeStart, end: typeStart + output[1].length });
+                const storeKind = /\bsuccess$/.test(action) ? 'success' : 'result';
+                storageWrites.push({ id, path, pathStart: start, name: output[1], storeKind, start: typeStart, end: typeStart + output[1].length });
                 cursor = end + output[0].length;
             } else {
                 const gap = /^\s+/.exec(line.slice(end));
@@ -126,4 +127,23 @@ function executeContext(line, index, receiver = null) {
     }
 }
 
-module.exports = { parseSelector, entityDeclaration, executeContext };
+function isPlayerSelector(selector, receiver) {
+    const parsed = parseSelector(selector);
+    if (!parsed) return false;
+    const { target, entries } = parsed;
+    const positiveTypes = entries.filter(e => e.key === 'type' && !e.value.startsWith('!'))
+        .map(e => {
+            const id = e.value.trim();
+            return id.includes(':') ? id : 'minecraft:' + id;
+        });
+    const excludesPlayer = entries.some(e => e.key === 'type' && e.value.startsWith('!')
+        && ['player', 'minecraft:player'].includes(e.value.slice(1).trim()));
+    if (excludesPlayer) return false;
+    if (target === 'a' || target === 'p' || target === 'r') {
+        return positiveTypes.every(id => id === 'minecraft:player');
+    }
+    if (positiveTypes.includes('minecraft:player')) return true;
+    return target === 's' && receiver?.name?.text === 'minecraft:player' && positiveTypes.length === 0;
+}
+
+module.exports = { parseSelector, entityDeclaration, executeContext, isPlayerSelector };

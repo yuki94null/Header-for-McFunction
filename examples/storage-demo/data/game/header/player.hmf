@@ -1,13 +1,13 @@
 namespace game;
 
 struct Player {
-    string name;
-    int hp;
-    int level;
+    name: string;
+    hp: int;
+    level: int;
 }
 
 storage game:runtime {
-    Player player;
-    compound metadata;
-    any payload;
+    player: Player;
+    metadata: compound;
+    payload: any;
 }

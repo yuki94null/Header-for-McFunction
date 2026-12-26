@@ -62,7 +62,7 @@ async function run() {
         character = deltaLine ? deltaStart : character + deltaStart;
         tokens.push([consumerDoc.lineAt(line).text.slice(character, character + length), legend.tokenTypes[type]]);
     }
-    assert.deepEqual(tokens, [['shared:Player', 'struct'], ['player', 'property']]);
+    assert.deepEqual(tokens, [['player', 'property'], ['shared:Player', 'struct']]);
     const functionLegend = await vscode.commands.executeCommand('vscode.provideDocumentSemanticTokensLegend', main);
     assert.equal(functionLegend, undefined, 'HMF does not register a semantic color provider for .mcfunction.');
     const uses = await vscode.commands.executeCommand('vscode.executeReferenceProvider', shared, declaredType);

@@ -9,9 +9,12 @@ const {
     relative, isFunction, listPackFiles, workspacePacks, headerPacks, headerFilter, inspectDocument, resourceCatalog, indexResource
 } = require('../project');
 
-const usage = 'Usage: hmf [directory] [--format text|json] [--warnings-as-errors]\n'
-    + '       hmf infer <storage-id> <snbt-file|->';
+const usage = 'Usage: hmf [directory] [--format text|json|sarif] [--warnings-as-errors]\n'
+    + '       hmf infer <storage-id> <snbt-file|->\n'
+    + '       hmf init [directory]\n'
+    + '       hmf docs [directory]';
 const severityNames = ['', 'error', 'warning', 'info', 'hint'];
+const sarifLevels = { error: 'error', warning: 'warning', info: 'note', hint: 'note' };
 
 function parseArgs(args) {
     const options = { format: 'text' };
@@ -21,12 +24,121 @@ function parseArgs(args) {
         if (arg === '--warnings-as-errors') options.warningsAsErrors = true;
         else if (arg === '--format') {
             options.format = args[++i];
-            if (options.format !== 'text' && options.format !== 'json') throw new Error('--format requires text or json.');
+            if (!['text', 'json', 'sarif'].includes(options.format)) {
+                throw new Error('--format requires text, json, or sarif.');
+            }
         } else if (arg.startsWith('-') || options.directory !== undefined) {
             throw new Error(`Unexpected argument: ${arg}`);
         } else options.directory = arg;
     }
     return options;
+}
+
+function toSarif(result) {
+    return {
+        $schema: 'https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json',
+        version: '2.1.0',
+        runs: [{
+            tool: { driver: { name: 'HMF', informationUri: 'https://github.com/yuki94null/Header-for-McFunction' } },
+            results: result.diagnostics.map(item => ({
+                ruleId: item.code,
+                level: sarifLevels[item.severity] ?? 'warning',
+                message: { text: item.message },
+                locations: [{
+                    physicalLocation: {
+                        artifactLocation: { uri: item.file },
+                        region: { startLine: item.line, startColumn: item.column }
+                    }
+                }]
+            }))
+        }]
+    };
+}
+
+function initPack(directory) {
+    const packMeta = path.join(directory, 'pack.mcmeta');
+    if (!fs.existsSync(packMeta)) throw new Error(`No pack.mcmeta found in ${directory}.`);
+    const configPath = path.join(directory, 'hmf.config.json');
+    const created = [];
+    if (!fs.existsSync(configPath)) {
+        fs.writeFileSync(configPath, JSON.stringify({
+            typeChecking: { mode: 'normal', unknownField: 'error', unknownMacroArgument: 'warning' }
+        }, null, 2) + '\n', 'utf8');
+        created.push('hmf.config.json');
+    }
+    const headerDir = path.join(directory, 'data', 'game', 'header');
+    const headerPath = path.join(headerDir, 'types.hmf');
+    if (!fs.existsSync(headerPath)) {
+        fs.mkdirSync(headerDir, { recursive: true });
+        fs.writeFileSync(headerPath, [
+            'namespace game;',
+            '',
+            '/// Example player state',
+            'struct Player {',
+            '    hp: int;',
+            '    name: string;',
+            '}',
+            '',
+            'storage game:runtime {',
+            '    player: Player;',
+            '}',
+            ''
+        ].join('\n'), 'utf8');
+        created.push('data/game/header/types.hmf');
+    }
+    console.log(created.length ? `Initialized: ${created.join(', ')}` : 'Already initialized.');
+}
+
+function generateDocs(directory) {
+    const workspace = workspacePacks([directory], true);
+    if (!workspace.size) throw new Error('No Datapack containing pack.mcmeta was found.');
+    const filesByRoot = listPackFiles(workspace, true);
+    const sections = [];
+    for (const [root] of workspace) {
+        const dependency = headerPacks(workspace, root);
+        const headers = [];
+        for (const origin of dependency.origins) {
+            const isHeader = headerFilter(origin, workspace.get(origin).settings);
+            for (const file of filesByRoot.get(origin)) {
+                if (isHeader(file)) headers.push({ uri: pathToFileURL(file).href, text: fs.readFileSync(file, 'utf8') });
+            }
+        }
+        const index = buildIndex(headers, dependency.incomplete);
+        const packName = relative(directory, root) || path.basename(root);
+        const lines = [`# ${packName}`, ''];
+        const dump = (title, table) => {
+            const items = [...table.values()].filter(d => !d.invalid);
+            if (!items.length) return;
+            lines.push(`## ${title}`, '');
+            for (const item of items) {
+                const heading = item.entityAlias ? `${item.entityAlias} (\`${item.id}\`)` : `\`${item.id}\``;
+                lines.push(`### ${heading}`);
+                if (item.doc) lines.push('', item.doc);
+                if (item.fields?.length) {
+                    lines.push('');
+                    for (const f of item.fields) {
+                        const typeLabel = f.resolved?.display ?? f.resolved?.name ?? f.type?.text ?? 'any';
+                        lines.push(`- \`${f.name.text}: ${typeLabel}\`${f.doc ? ` — ${f.doc}` : ''}`);
+                    }
+                }
+                if (item.members?.length) {
+                    lines.push('');
+                    for (const m of item.members) {
+                        lines.push(`- \`${m.name.text} = ${JSON.stringify(m.value)}\`${m.doc ? ` — ${m.doc}` : ''}`);
+                    }
+                }
+                lines.push('');
+            }
+        };
+        dump('Types', index.types);
+        dump('Storage', index.storage);
+        dump('Entities', index.entities);
+        dump('Blocks', index.blocks);
+        dump('Scoreboards', index.scoreboard);
+        dump('Functions', index.functions);
+        sections.push(lines.join('\n').trimEnd());
+    }
+    return sections.join('\n\n---\n\n') + '\n';
 }
 
 function checkWorkspace(directory) {
@@ -104,11 +216,20 @@ function run(args) {
         process.stdout.write(inferStorage(id, fs.readFileSync(filename === '-' ? 0 : filename, 'utf8')));
         return;
     }
+    if (args[0] === 'init') {
+        initPack(path.resolve(args[1] ?? '.'));
+        return;
+    }
+    if (args[0] === 'docs') {
+        process.stdout.write(generateDocs(path.resolve(args[1] ?? '.')));
+        return;
+    }
     const options = parseArgs(args);
     if (options.help) console.log(usage);
     else {
         const result = checkWorkspace(path.resolve(options.directory ?? '.'));
         if (options.format === 'json') console.log(JSON.stringify(result, null, 2));
+        else if (options.format === 'sarif') console.log(JSON.stringify(toSarif(result), null, 2));
         else {
             for (const item of result.diagnostics) {
                 console.log(`${item.file}:${item.line}:${item.column} ${item.severity} ${item.code} ${item.message}`);

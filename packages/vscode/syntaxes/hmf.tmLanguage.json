@@ -2,12 +2,13 @@
   "name": "HMF",
   "scopeName": "source.hmf",
   "patterns": [
+    { "name": "comment.line.documentation.hmf", "match": "///.*$" },
     { "name": "comment.line.double-slash.hmf", "match": "//.*$" },
     { "name": "comment.block.hmf", "begin": "/\\*", "end": "\\*/" },
     { "name": "string.quoted.double.hmf", "begin": "\"", "end": "\"", "patterns": [{ "name": "constant.character.escape.hmf", "match": "\\\\." }] },
-    { "name": "constant.other.resource.hmf", "match": "[a-z0-9_.-]+:[a-z0-9_./-]+" },
+    { "name": "constant.other.resource.hmf", "match": "#?[a-z0-9_.-]+:[a-z0-9_./-]+" },
     {
-      "match": "\\b(struct|class|type|enum)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b",
+      "match": "\\b(struct|class|type|enum|entity)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b(?!\\s*:[^\\s])",
       "captures": {
         "1": { "name": "keyword.declaration.hmf" },
         "2": { "name": "entity.name.type.hmf" }

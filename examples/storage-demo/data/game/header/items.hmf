@@ -1,5 +1,5 @@
 namespace game;
 
 storage game:rewards {
-    item_stack reward;
+    reward: item_stack;
 }

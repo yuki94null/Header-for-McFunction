@@ -30,7 +30,7 @@ function inferStorage(id, source) {
             const type = infer(items, hint + ' ' + name);
             const optional = items.length < values.length;
             const fieldType = optional && type.includes(' | ') ? '(' + type + ')' : type;
-            return `    ${fieldType}${optional ? '?' : ''} ${name};`;
+            return `    ${name}: ${fieldType}${optional ? '?' : ''};`;
         });
     }
     function infer(items, hint) {

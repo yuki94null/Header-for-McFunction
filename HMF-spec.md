@@ -2,6 +2,8 @@
 
 Datapack 向け静的型定義拡張の言語仕様と設計。導入方法は [README.md](README.md) を参照。第 16.4 節には v0.2 の MVP 設計を記録している。
 
+> **v0.36.0 構文改定**: フィールド宣言を `name: Type;`（TS/Rust 寄り）に統一しました（破壊的変更）。加えて、論理名付き `entity` 宣言・継承（`entity Name : minecraft:marker [tag="..."]` / `entity Child extends Name [tag="..."]`）、`///` doc コメントの保持とホバー表示、簡易エラー回復、`namespace` のディレクトリ推論（省略可）、同一 `namespace` 内 ID の省略、トップレベル `function id;` の `{}` 省略、`enum` 値省略時の自動割当、匿名インライン `struct` に対応しています。
+
 ## 1. 概要
 
 HMF（Header for Minecraft Function）は、Minecraft Java EditionのDatapackに静的型情報を付与する宣言型言語拡張である。NBT、Storage、Scoreboard、Functionなどの構造とインターフェースを外部ファイルに定義し、既存の `.mcfunction` に型検査、自動補完、定義ジャンプを提供する。
@@ -492,24 +494,25 @@ class Player {
 ## 10. 文法定義（EBNF概略）
 
 ```ebnf
-Program = Namespace { Declaration } ;
+Program = [ Namespace ] { Declaration } ;
 Declaration = Struct | Class | TypeAlias | Enum
             | Storage | Entity | Block | Scoreboard | Function ;
 Namespace = "namespace" Identifier ";" ;
 Struct = "struct" Identifier [ "extends" TypeName ] "{" { Field } "}" ;
 Class = "class" Identifier [ "extends" TypeName ] "{" { Field | Method } "}" ;
-Field = Type Identifier ";" ;
+Field = Identifier ":" Type ";" ;
 Type = PostfixType { "|" PostfixType } ;
 PostfixType = BaseType { "[]" | "?" } ;
-BaseType = TypeName | TypeName "<" TypeName ">" | "(" Type ")" ;
+BaseType = TypeName | TypeName "<" TypeName ">" | "struct" "{" { Field } "}" | "(" Type ")" ;
 TypeAlias = "type" Identifier "=" Type ";" ;
-Storage = "storage" ResourceLocation ( "{" { Field } "}" | ":" Type ";" ) ;
-Function = "function" ResourceLocation "{" { Field } "}" ;
-Entity = "entity" EntityTarget [ "extends" EntityTarget ] "{" { Field | Method } "}" ;
-EntityTarget = ResourceLocation [ "where" EntityTag { "," EntityTag } ] ;
+Storage = "storage" ResourceOrShortId ( "{" { Field } "}" | ":" Type ";" ) ;
+Function = "function" ResourceOrShortId ( "{" { Field } "}" | ";" ) ;
+Entity = "entity" ( Identifier ( ":" ResourceOrShortId | "extends" Identifier ) [ EntityBracketTags ] | EntityTarget [ "extends" EntityTarget ] ) "{" { Field | Method } "}" ;
+EntityBracketTags = "[" EntityTag { "," EntityTag } [ "," ] "]" ;
+EntityTarget = ResourceOrShortId [ "where" EntityTag { "," EntityTag } ] ;
 EntityTag = "tag" "=" StringLiteral ;
 Scoreboard = "scoreboard" ObjectiveName ":" Type ";" ;
-Method = "function" Identifier "=" ResourceLocation [ "{" { Field } "}" ] ";" ;
+Method = "function" Identifier "=" ResourceOrShortId [ "{" { Field } "}" ] ";" ;
 ```
 
 Enum、Block、字句解析、コメントなどの詳細文法は未定義。

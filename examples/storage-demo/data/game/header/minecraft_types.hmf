@@ -1,9 +1,9 @@
 namespace game;
 
 storage game:references {
-    resource worldId;
-    resource<item> reward;
-    resource<function> callback;
-    uuid owner;
-    selector target;
+    worldId: resource;
+    reward: resource<item>;
+    callback: resource<function>;
+    owner: uuid;
+    target: selector;
 }

@@ -20,7 +20,7 @@ test('isolates nested datapacks and refreshes diagnostics after deletion', { tim
     function pack(relative, type) {
         put(relative + '/pack.mcmeta', '{}');
         const header = put(relative + '/data/game/header/state.hmf',
-            `namespace game; storage game:runtime { ${type} hp; }`);
+            `namespace game; storage game:runtime { hp: ${type}; }`);
         const text = 'data modify storage game:runtime hp set value 1';
         const main = put(relative + '/data/game/function/main.mcfunction', text);
         return { header, main, text };
@@ -57,7 +57,7 @@ test('isolates nested datapacks and refreshes diagnostics after deletion', { tim
         assert.equal(cli(root, '--format', 'invalid').status, 2);
         const inferred = cliWithInput('{amount:5}', 'infer', 'game:arguments', '-');
         assert.equal(inferred.status, 0, inferred.stderr);
-        assert.match(inferred.stdout, /storage game:arguments \{\n    int amount;/);
+        assert.match(inferred.stdout, /storage game:arguments \{\n    amount: int;/);
         const initialized = await connection.sendRequest('initialize', {
             processId: process.pid, rootUri: uri(root), capabilities: { workspace: { workspaceFolders: true } },
             workspaceFolders: [{ uri: uri(root), name: 'test' }]
@@ -119,7 +119,7 @@ test('isolates nested datapacks and refreshes diagnostics after deletion', { tim
         await connection.sendNotification('workspace/didChangeWatchedFiles', { changes: [{ uri: uri(config), type: 2 }] });
         await waitFor(() => diagnostics.get(uri(config))?.length === 0);
         assert.equal(cli(root).status, 0);
-        const signature = 'namespace game; function game:run { int amount; } storage game:rename_args { int amount; }';
+        const signature = 'namespace game; function game:run { amount: int; } storage game:rename_args { amount: int; }';
         const renameHeader = put('first/data/game/header/macro.hmf', signature);
         const caller = put('first/data/game/function/caller.mcfunction', 'function game:run with storage game:rename_args');
         await connection.sendNotification('textDocument/didOpen', {
@@ -140,10 +140,10 @@ test('isolates nested datapacks and refreshes diagnostics after deletion', { tim
         await assert.rejects(connection.sendRequest('textDocument/rename', { ...renameParams, newName: 'total' }),
             /requires inline arguments/);
         put('third/pack.mcmeta', '{}');
-        put('third/data/shared/header/types.hmf', 'namespace shared; struct Player { int hp; }');
+        put('third/data/shared/header/types.hmf', 'namespace shared; struct Player { hp: int; }');
         put('first/hmf.config.json', '{"dependencies":["../third"]}');
         put('first/second/hmf.config.json', '{"dependencies":[".."]}');
-        put('first/second/data/game/header/import.hmf', 'namespace game; storage game:consumer { shared:Player player; }');
+        put('first/second/data/game/header/import.hmf', 'namespace game; storage game:consumer { player: shared:Player; }');
         put('first/second/data/game/function/import.mcfunction', 'data modify storage game:consumer player.hp set value "wrong"');
         const imported = cli(root, '--format', 'json');
         assert.equal(imported.status, 1, imported.stderr);
@@ -156,8 +156,8 @@ test('isolates nested datapacks and refreshes diagnostics after deletion', { tim
         assert.equal(circular.status, 1, circular.stderr);
         assert.ok(JSON.parse(circular.stdout).diagnostics.some(item =>
             item.code === 'HMF5003' && item.message.includes('Circular')));
-        const drawingHeaderSource = 'namespace game; struct Pair { int value; } type Alias = Pair; enum Mode: int { On = 1 } ' +
-            'storage game:draw { int? x; int? y; } function game:draw { int x; int y; }';
+        const drawingHeaderSource = 'namespace game; struct Pair { value: int; } type Alias = Pair; enum Mode: int { On = 1 } ' +
+            'storage game:draw { x: int?; y: int?; } function game:draw { x: int; y: int; }';
         const drawingHeader = put('first/data/game/header/draw.hmf', drawingHeaderSource);
         const drawingSource = [
             'data modify storage game:draw x set value 1',
@@ -202,6 +202,37 @@ test('isolates nested datapacks and refreshes diagnostics after deletion', { tim
         }
         assert.deepEqual(decoded.filter(([name]) => ['Pair', 'value', 'On'].includes(name)),
             [['Pair', 'struct', 1], ['value', 'property', 1], ['Pair', 'struct', 0], ['On', 'enumMember', 1]]);
+
+        // Workspace symbols (Ctrl+T)
+        const workspaceSymbolResults = await connection.sendRequest('workspace/symbol', { query: 'Pair' });
+        assert.ok(workspaceSymbolResults.some(s => s.name === 'game:Pair'));
+
+        // Field rename (F2) on struct Pair.value -> Pair.amount
+        const renamePos = { line: 0, character: drawingHeaderSource.indexOf('value: int;') + 1 };
+        const prepared = await connection.sendRequest('textDocument/prepareRename', { textDocument: document, position: renamePos });
+        assert.equal(prepared.placeholder, 'value');
+        const renamed = await connection.sendRequest('textDocument/rename', { textDocument: document, position: renamePos, newName: 'amount' });
+        assert.ok(renamed.documentChanges.some(c => c.textDocument.uri === uri(drawingHeader)
+            && c.edits.some(e => e.newText === 'amount')));
+
+        // Signature help & Quick Fix (HMF4001) on inline macro call
+        const callSource = 'function game:draw {x: 1}';
+        const callFile = put('first/data/game/function/sig.mcfunction', callSource);
+        await connection.sendNotification('textDocument/didOpen', {
+            textDocument: { uri: uri(callFile), version: 1, text: callSource, languageId: 'plaintext' }
+        });
+        await waitFor(() => diagnostics.get(uri(callFile))?.some(d => d.code === 'HMF4001'));
+        const sig = await connection.sendRequest('textDocument/signatureHelp', {
+            textDocument: { uri: uri(callFile) }, position: { line: 0, character: callSource.indexOf('{') + 1 }
+        });
+        assert.ok(sig?.signatures?.[0]?.label.includes('y: int'));
+        const actions = await connection.sendRequest('textDocument/codeAction', {
+            textDocument: { uri: uri(callFile) },
+            range: diagnostics.get(uri(callFile))[0].range,
+            context: { diagnostics: diagnostics.get(uri(callFile)) }
+        });
+        assert.ok(actions.some(a => a.title.includes("'y'")));
+
         await connection.sendRequest('shutdown');
         await connection.sendNotification('exit');
     } finally {

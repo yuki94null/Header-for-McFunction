@@ -1,5 +1,16 @@
 # 変更履歴
 
+## 0.36.0
+
+- フィールド宣言を `name: Type;`（TS/Rust 寄り）に統一しました（破壊的変更）。`hmf infer` の出力とサンプルも更新済みです。
+- 論理名付きの `entity` 宣言・継承（`entity Child extends Parent [tag="..."]`）を追加しました。既存の無名記法も互換維持します。
+- `///` ドキュメントコメントの保持とホバー表示、簡易エラー回復、トップレベル `function id;` の `{}` 省略、同一 `namespace` 内の ID 省略、`data/<ns>/...` からの `namespace` 推論、`enum` 値省略時の自動割当、匿名インライン `struct` を追加しました。
+- Language Server に `parseHeader` キャッシュ、Quick Fix（`HMF3003` / `HMF4001` の不足フィールド・引数挿入）、Signature Help、Workspace Symbol（`Ctrl+T`）、**フィールド名 F2 リネーム**（`struct` / `class` / `storage` / `entity` / `block` 対象、依存パック含む）を追加しました。
+- バニラで失敗するプレイヤー NBT への `data modify entity` 警告、`data remove storage` のフィールド単位の存在追跡、バックスラッシュ継続行（`\`）の結合検査を追加しました。
+- CLI に `--format sarif`、`hmf init`、`hmf docs` を追加しました。
+- `item_stack<T>` で `components."minecraft:custom_data"` の型検査・パス補完に対応しました。
+- 関数タグ契約（`function #game:on_damage { ... }` / `function #on_damage { ... }`）に対応しました。
+
 ## 0.35.0
 
 - エンティティ宣言で複数の必須タグ、単一継承、バニラ関数 ID に対応するメソッドを宣言できます。メソッド本体では宣言元の型で `@s` の NBT を検査・補完します。
