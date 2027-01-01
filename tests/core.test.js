@@ -946,3 +946,33 @@ test('resolves symbols through execute if items/score, data remove/get, and scor
     assert.deepEqual(syms('execute if data storage game:runtime active run return 0'),
         ['game:runtime', 'active']);
 });
+
+test('tracks set compute and array-indexed execute if data guards for required macro arguments', () => {
+    const root = path.resolve('fixtures');
+    const filename = path.join(root, 'data/game/function/main.mcfunction');
+    const index = buildIndex([{ uri: 'issues', text: `namespace game;
+        struct Sample { row_z: int?; row_end: int?; }
+        struct Job { dimension: string?; section_y: int?; }
+        storage game:_ { scale_sample: Sample; load_queue: Job[]; }
+        function game:emit { row_z: int; row_end: int; }
+        function game:select { dimension: string; }
+        function game:select_section { dimension: string; section_y: int; }` }]);
+    const check = (...lines) => inspectDocument({ root, index, settings: {} }, filename, lines.join('\n'))
+        .map(item => [item.line, item.code, item.message]);
+    // Issue #1: data modify ... set compute
+    assert.deepEqual(check(
+        'data modify storage game:_ scale_sample.row_z set compute default integer {"type":"minecraft:add","inputs":[1,2]}',
+        'data modify storage game:_ scale_sample.row_end set compute default integer {"type":"minecraft:add","inputs":[3,4]}',
+        'return run function game:emit with storage game:_ scale_sample'
+    ), []);
+    // Issue #2: execute if data storage <id> <list>[0].<field>
+    assert.deepEqual(check(
+        'execute if data storage game:_ load_queue[0].dimension unless data storage game:_ load_queue[0].section_y run function game:select with storage game:_ load_queue[0]'
+    ), []);
+    assert.deepEqual(check(
+        'execute if data storage game:_ load_queue[0].dimension if data storage game:_ load_queue[0].section_y run function game:select_section with storage game:_ load_queue[0]'
+    ), []);
+    assert.deepEqual(check(
+        'execute if data storage game:_ load_queue[0].dimension run function game:select_section with storage game:_ load_queue[0]'
+    ), [[0, 'HMF4001', 'Required field may be absent: section_y.']]);
+});

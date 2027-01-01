@@ -1,5 +1,10 @@
 # 変更履歴
 
+## 0.37.2
+
+- `data modify storage … set compute` による代入も `with storage` の必須フィールド存在追跡に含め、`HMF4001` の誤検知を修正しました（#1）。
+- `execute if data storage <id> <list>[0].<field>` のように配列添字を含む存在ガードを `with storage <id> <list>[0]` の必須フィールド確認として認識し、`HMF4001` の誤検知を修正しました（#2）。
+
 ## 0.37.1
 
 - `execute` の `if/unless items`・`if/unless score`・`anchored`・`positioned`・`rotated`・`in`・`align` などの節を読み飛ばし、後続の `run data modify storage` や `run scoreboard` で定義ジャンプ・補完・ホバー・型検査が効くよう修正しました。

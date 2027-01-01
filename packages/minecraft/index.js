@@ -186,6 +186,9 @@ function pathTokens(path, start, allowIncompleteField = false) {
 const arrayElements = new Map([['byte_array', 'byte'], ['int_array', 'int'], ['long_array', 'long']]);
 const qualifiedId = value => value.includes(':') ? value : 'minecraft:' + value;
 const fieldPath = parts => parts?.every(part => part.kind === 'field') ? parts.map(part => part.key ?? part.text) : null;
+const presencePath = parts => parts?.every(part => part.kind === 'field' || part.kind === 'index')
+    ? parts.map(part => part.kind === 'index' ? Number(part.text.slice(1, -1)) : (part.key ?? part.text))
+    : null;
 const presenceKey = (id, parts) => JSON.stringify([qualifiedId(id), ...parts]);
 
 function rememberFields(known, id, parts) {
@@ -206,7 +209,7 @@ function trackStoragePresence(line, known) {
             for (const key of known) if (key.startsWith(storagePrefix + ',')) known.delete(key);
             return;
         }
-        const parts = fieldPath(pathTokens(rawPath, 0));
+        const parts = presencePath(pathTokens(rawPath, 0));
         if (!parts) {
             known.clear();
             return;
@@ -218,16 +221,19 @@ function trackStoragePresence(line, known) {
         return;
     }
     const target = context(line);
-    const path = target?.path && fieldPath(pathTokens(target.path, target.pathStart));
+    const path = target?.path && presencePath(pathTokens(target.path, target.pathStart));
     const set = path && /^\s+set\s+value\s+/.exec(line.slice(target.pathEnd));
     const literal = set && readSnbt(line, target.pathEnd + set[0].length);
-    if (!literal || !resource.test(qualifiedId(target.id.text))) {
+    const computed = !literal && path && computeOutput(line, target.pathEnd);
+    const isSetCompute = computed?.operation === 'set';
+    if ((!literal && !isSetCompute) || !resource.test(qualifiedId(target.id.text))) {
         known.clear();
         return;
     }
     const descendants = presenceKey(target.id.text, path).slice(0, -1) + ',';
     for (const key of known) if (key.startsWith(descendants)) known.delete(key);
     rememberFields(known, target.id.text, path);
+    if (!literal) return;
     function addMembers(value, parts) {
         for (const [key, member] of value.fields ?? []) {
             const child = [...parts, key];
@@ -443,10 +449,10 @@ function inspectStorageArguments(line, ctx, expected, index, config, result, emi
         emit('HMF3002', part, message, severities[config.unknownField] ?? 1));
     if (!actual) return;
     const location = path.at(-1) ?? ctx.id;
-    const base = fieldPath(path);
+    const base = presencePath(path);
     const known = guards.length ? new Set(config.storagePresence) : config.storagePresence;
     for (const guard of guards) {
-        const guarded = fieldPath(pathTokens(guard.path, 0));
+        const guarded = presencePath(pathTokens(guard.path, 0));
         if (guarded) rememberFields(known, guard.id, guarded);
     }
     const present = base && known?.size ? (parts => known.has(presenceKey(ctx.id.text, [...base, ...parts]))) : undefined;
