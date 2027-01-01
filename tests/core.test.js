@@ -976,3 +976,25 @@ test('tracks set compute and array-indexed execute if data guards for required m
         'execute if data storage game:_ load_queue[0].dimension run function game:select_section with storage game:_ load_queue[0]'
     ), [[0, 'HMF4001', 'Required field may be absent: section_y.']]);
 });
+
+test('supports named entity without space before colon (#3) and shorthand inline struct (#4)', () => {
+    const index = buildIndex([{ uri: 'issues34', text: `namespace game;
+        entity MapAnchor: minecraft:interaction [tag="a"] {
+            data: {
+                yrhmap: int;
+            };
+        }
+        entity TightAlias:minecraft:marker [tag="b"] {}
+        struct Foo {
+            data: {
+                yrhmap: int;
+            };
+        }
+        storage game:foo : Foo;` }]);
+    assert.equal(index.diagnostics.size, 0);
+    assert.deepEqual(codes(inspect('game:foo data.yrhmap set value 1', index)), []);
+    assert.deepEqual(codes(inspect('game:foo data.yrhmap set value "bad"', index)), ['HMF3001']);
+    assert.deepEqual(codes(inspectLine('data get entity @e[type=interaction,tag=a,limit=1] data.yrhmap', index)), []);
+    assert.deepEqual(codes(inspectLine('data get entity @e[type=interaction,tag=a,limit=1] data.missing', index)), ['HMF3002']);
+    assert.ok(index.entities.has('minecraft:marker where tag = "b"'));
+});

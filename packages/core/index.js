@@ -106,8 +106,8 @@ function parseHeader(source, onExpected) {
                 expect('(');
                 type = typeExpression(kind);
                 expect(')');
-            } else if (peek().text === 'struct' && tokens[cursor + 1]?.text === '{') {
-                const keyword = expect('struct');
+            } else if (peek().text === '{' || (peek().text === 'struct' && tokens[cursor + 1]?.text === '{')) {
+                const keyword = peek().text === 'struct' ? expect('struct') : peek();
                 const inlineFields = fields();
                 type = { kind: 'inline_struct', text: 'struct', fields: inlineFields, start: keyword.start, end: tokens[cursor - 1].end };
             } else {
@@ -293,8 +293,12 @@ function parseHeader(source, onExpected) {
                 let id;
                 let declaration;
                 if (kind === 'entity') {
-                    const isNamedEntity = identifier.test(peek().text)
-                        && !(tokens[cursor + 1]?.text === ':' && tokens[cursor + 1].start === peek().end);
+                    const first = peek();
+                    const colon = tokens[cursor + 1];
+                    const after = tokens[cursor + 2];
+                    const isLegacyEntity = /^[a-z0-9_.-]+$/.test(first.text) && colon?.text === ':'
+                        && colon.start === first.end && after?.start === colon.end;
+                    const isNamedEntity = identifier.test(first.text) && !isLegacyEntity;
                     if (isNamedEntity) {
                         const aliasToken = expect(identifier, 'entity name');
                         declaration = {

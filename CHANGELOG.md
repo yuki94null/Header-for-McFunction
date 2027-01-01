@@ -1,5 +1,10 @@
 # 変更履歴
 
+## 0.37.3
+
+- 論理名付き `entity` 宣言で `:` の前にスペースがない記法（例: `entity MapAnchor: minecraft:interaction [tag="a"] {}`）を正しく解釈するよう修正しました（#3）。
+- 匿名インライン構造体の短縮記法 `field: { sub: type; };` に対応しました（既存の `field: struct { sub: type; };` も引き続き利用できます）（#4）。
+
 ## 0.37.2
 
 - `data modify storage … set compute` による代入も `with storage` の必須フィールド存在追跡に含め、`HMF4001` の誤検知を修正しました（#1）。
